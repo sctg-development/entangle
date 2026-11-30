@@ -3,9 +3,11 @@ name: Release
 # Tag a commit (e.g. `git tag v0.3.1 && git push --tags`) to build every
 # OS/arch, publish a GitHub Release with checksums, and update the Homebrew tap
 # and the .deb/.rpm packages, all via GoReleaser (see .goreleaser.yaml).
+# Manual run via workflow_dispatch builds artifacts without publishing.
 on:
   push:
     tags: ['v*']
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -13,25 +15,51 @@ permissions:
 jobs:
   release:
     runs-on: ubuntu-latest
+    outputs:
+      is-publish: ${{ steps.check-trigger.outputs.is-publish }}
     steps:
-      - uses: actions/checkout@v4
+      - id: check-trigger
+        run: |
+          if [[ "${{ github.event_name }}" == "push" ]]; then
+            echo "is-publish=true" >> $GITHUB_OUTPUT
+          else
+            echo "is-publish=false" >> $GITHUB_OUTPUT
+          fi
+
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0 # GoReleaser needs full history and tags
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
           cache: true
 
-      - uses: goreleaser/goreleaser-action@v6
+      - name: Run GoReleaser (publish)
+        if: steps.check-trigger.outputs.is-publish == 'true'
+        uses: goreleaser/goreleaser-action@v7
         with:
           distribution: goreleaser
           version: '~> v2'
           args: release --clean
         env:
-          # GITHUB_TOKEN publishes the release in this repo.
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # TAP_GITHUB_TOKEN pushes the formula to the homebrew-tap repo. Set it
-          # in repo Settings > Secrets. Without it the release and binaries still
-          # publish; only the Homebrew tap update is skipped/failed.
           TAP_GITHUB_TOKEN: ${{ secrets.TAP_GITHUB_TOKEN }}
+
+      - name: Run GoReleaser (snapshot, no publish)
+        if: steps.check-trigger.outputs.is-publish == 'false'
+        uses: goreleaser/goreleaser-action@v7
+        with:
+          distribution: goreleaser
+          version: '~> v2'
+          args: release --snapshot --clean --skip=publish
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Upload artifacts
+        if: steps.check-trigger.outputs.is-publish == 'false'
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-artifacts
+          path: dist/
+          retention-days: 90
