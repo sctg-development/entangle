@@ -235,6 +235,48 @@ claude --resume
 
 > Your login does not transfer, on purpose. Credentials are locked to each machine, so just sign in once on the new one.
 
+## Bring your Perplexity history
+
+Perplexity lets you download your data (Settings, then "Download your data"). That zip
+holds every thread you ever had; entangle turns each one into a session you can reopen
+and keep working on.
+
+```bash
+entangle import-perplexity user_data_export_....zip --list          # what is in there
+entangle import-perplexity user_data_export_....zip                 # into Claude Code
+entangle import-perplexity user_data_export_....zip --to kilo       # into Kilo Code
+```
+
+`--to` takes `claude` (default), `kilo` or `opencode`. Sessions are attached to
+`~/Perplexity` unless you pass `--project DIR`, so they do not crowd your real projects'
+history; open them with `cd ~/Perplexity && claude --resume` (or `kilo`).
+`--match TEXT` and `--limit N` narrow what is imported, `--dry-run` writes nothing.
+`--teleport` (or `g` in the cockpit) prepares sessions for moving to claude.ai: Claude Code needs
+a folder with a GitHub remote, so entangle uses your `gh` login to create (or reuse) a private
+`perplexity-archive` repo and attaches the sessions to it. The repo holds no conversations, and
+nothing is ever deleted.
+
+> **Known limitation: sending a session to claude.ai does not work today.** That step belongs to
+> Claude Code, and entangle cannot drive it. Claude Code 2.1.327 describes `/teleport` as
+> "Send this session to the cloud, or resume one from claude.ai"; 2.1.333 describes it as
+> "Resume a cloud session here". In practice neither version uploads a local session: `/teleport`
+> only lists cloud sessions to bring down, and `claude --cloud --resume <local id>` is refused
+> ("not a cloud session ID"). The repo and the assistant below still work and are ready for the day
+> Claude Code supports it; until then, `claude --resume` in the folder reopens any imported
+> conversation locally.
+
+In the cockpit you tick the conversations to import (space, `a` all, `n` none, `/` search); the CLI
+imports everything unless narrowed with `--match` or `--limit`. After a `g` import an assistant
+lists them: tick one or several and Claude Code opens on each in turn; exit it to go to the next.
+`--remove` undoes an import (Claude Code only): it deletes the sessions an export created, and
+keeps any you have continued.
+Running it again skips what is already there. In the cockpit, press `p` instead: it asks for
+the zip, then which installed tool to import into.
+
+Only the conversations file is read. Profile, billing and memory rows in the spreadsheet
+are never opened. Perplexity's export has no source links, so citation markers like `[1]`
+stay as plain text.
+
 ## In your editor
 
 Prefer to stay in VS Code? The [entangle extension](vscode/) adds the same actions to the Command Palette, a status-bar button, and a sidebar: send a session by code, receive one, share to a file, or browse your sessions. It drives the CLI under the hood and offers to install it for you on first use.

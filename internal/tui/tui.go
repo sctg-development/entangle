@@ -41,6 +41,7 @@ import (
 	"github.com/gowtham-sai-yadav/entangle/internal/exporter"
 	"github.com/gowtham-sai-yadav/entangle/internal/handoff"
 	"github.com/gowtham-sai-yadav/entangle/internal/importer"
+	"github.com/gowtham-sai-yadav/entangle/internal/perplexity"
 	"github.com/gowtham-sai-yadav/entangle/internal/transfer"
 	"github.com/gowtham-sai-yadav/entangle/internal/updater"
 )
@@ -94,6 +95,10 @@ const (
 	modeUpdate                // an update is available; confirm install
 	modeResult                // a finished operation's summary (any key = back)
 	modeHelp                  // full explanation of every key (any key = back)
+	modePxPath                // typing the path to a Perplexity data export
+	modePxTarget              // choosing which tool to import that history into
+	modePxSelect              // choosing which Perplexity conversations to import
+	modePxAssist              // picking an imported conversation to teleport to claude.ai
 )
 
 // ---- session list item ----------------------------------------------------
@@ -194,6 +199,19 @@ type model struct {
 	// handover can only happen with the terminal already given back.
 	restartTo string
 
+	// Perplexity import flow
+	pxConvs    []perplexity.Conversation
+	pxTargets  []agent.ID // installed tools the history can go into
+	pxCursor   int
+	pxList     list.Model                // the teleport assistant's conversation picker
+	pxQueue    []perplexity.Conversation // marked conversations still to teleport
+	pxDir      string                    // folder the sessions were attached to
+	pxNote     string                    // last problem the assistant has to report
+	pxTeleport bool                      // also prepare a private GitHub repo so /teleport can move them to claude.ai
+	// reload asks for the session list to be re-read when the result screen is
+	// dismissed, because the operation that produced it added sessions.
+	reload bool
+
 	// result screen
 	resTitle string
 	resBody  string
@@ -228,6 +246,13 @@ type prepared struct {
 	// project's memory files.
 	withContext bool
 }
+
+// pxLoadedMsg is the outcome of reading a Perplexity export from disk.
+type pxLoadedMsg struct {
+	convs []perplexity.Conversation
+	err   error
+}
+
 type codeMsg string
 type statusMsg string
 type noticeMsg string
@@ -239,6 +264,9 @@ type doneMsg struct {
 	// restart, when set, is the path of a binary that should take over this
 	// terminal once the user says so. Only a finished self-update sets it.
 	restart string
+	// assist, when set, sends a successful import on to the teleport assistant
+	// instead of the plain result screen. It names the folder imported into.
+	assist string
 }
 type updateAvailMsg struct {
 	latest string
@@ -523,6 +551,75 @@ func startImportFile(ch chan tea.Msg, configDir, path string) tea.Cmd {
 	}
 }
 
+// loadPerplexity reads an export off the main loop, since it can be several MB.
+func loadPerplexity(path string) tea.Cmd {
+	return func() tea.Msg {
+		convs, err := perplexity.Load(path)
+		if err == nil && len(convs) == 0 {
+			err = fmt.Errorf("no conversations with answers in %s", filepath.Base(path))
+		}
+		return pxLoadedMsg{convs: convs, err: err}
+	}
+}
+
+// startPerplexityImport writes the loaded conversations into one tool.
+func startPerplexityImport(ch chan tea.Msg, b agent.Bound, convs []perplexity.Conversation, teleport bool) tea.Cmd {
+	return func() tea.Msg {
+		go func() {
+			var project string
+			var err error
+			if teleport {
+				project, err = perplexity.DefaultAnchorDir()
+			} else {
+				project, err = perplexity.DefaultProject()
+			}
+			if err != nil {
+				emit(ch, doneMsg{err: err})
+				return
+			}
+			if teleport {
+				emit(ch, statusMsg("Preparing your private GitHub repository…"))
+				if _, err := perplexity.PrepareAnchor(project); err != nil {
+					emit(ch, doneMsg{err: err})
+					return
+				}
+				emit(ch, statusMsg(fmt.Sprintf("Importing %d conversations…", len(convs))))
+			}
+			sum, err := perplexity.Import(b, convs, project, false, func(done, total int) {
+				emitProgress(ch, int64(done), int64(total))
+			})
+			if err != nil {
+				emit(ch, doneMsg{err: err})
+				return
+			}
+			body := fmt.Sprintf("%d imported, %d already there", sum.Done, sum.Skipped)
+			if sum.Failed > 0 {
+				body += fmt.Sprintf(", %d failed:\n  %s", sum.Failed, strings.Join(firstN(sum.Errors, 3), "\n  "))
+			}
+			if sum.Done > 0 || sum.Skipped > 0 {
+				if teleport {
+					body += "\n\n" + perplexity.TeleportSteps(project)
+				} else {
+					body += "\n\nOpen them with:\n  " + perplexity.ResumeHint(b.Provider.ID(), project)
+				}
+			}
+			assist := ""
+			if teleport && sum.Failed == 0 && sum.Done+sum.Skipped > 0 {
+				assist = project
+			}
+			emit(ch, doneMsg{assist: assist, title: "Perplexity history imported into " + b.Provider.DisplayName() + ".", body: body, err: nil})
+		}()
+		return nil
+	}
+}
+
+func firstN(s []string, n int) []string {
+	if len(s) > n {
+		return s[:n]
+	}
+	return s
+}
+
 // startWriteShare writes the prepared bundle to a file for a teammate.
 func startWriteShare(ch chan tea.Msg, b *prepared) tea.Cmd {
 	return func() tea.Msg {
@@ -704,6 +801,36 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
+	case pxLoadedMsg:
+		m.clearOp()
+		if msg.err != nil {
+			return m.toResult("Could not read that export.", msg.err.Error(), true), nil
+		}
+		m.pxTargets = m.pxTargets[:0]
+		for _, id := range perplexity.Targets {
+			if _, ok := m.roots[id]; ok {
+				m.pxTargets = append(m.pxTargets, id)
+			}
+		}
+		if len(m.pxTargets) == 0 {
+			return m.toResult("Nowhere to import it.",
+				"None of Claude Code, Kilo Code or opencode is set up on this machine.", true), nil
+		}
+		return m.enterSelect(msg.convs), nil
+
+	case execDoneMsg:
+		if msg.err != nil {
+			// A failure ends the run: the next conversation would hit the same wall.
+			m.pxNote = "Claude Code exited with an error: " + msg.err.Error()
+			m.pxQueue = nil
+			return m, nil
+		}
+		m.pxNote = ""
+		if len(m.pxQueue) > 0 {
+			return m.nextTeleport()
+		}
+		return m, nil
+
 	case preppedMsg:
 		if msg.err != nil {
 			return m.toResult("Could not prepare that session.", msg.err.Error(), true), nil
@@ -743,6 +870,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.clearOp()
 		if msg.err != nil {
 			return m.toResult("That didn't work.", msg.err.Error(), true), nil
+		}
+		if msg.assist != "" && len(m.pxConvs) > 0 {
+			return m.enterAssist(msg.assist), nil
 		}
 		nm := m.toResult(msg.title, msg.body, false)
 		nm.restartTo = msg.restart
@@ -793,6 +923,8 @@ func (m model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m.startInput(modeRecvCode), nil
 		case "i":
 			return m.startInput(modeInputPath), nil
+		case "p":
+			return m.startInput(modePxPath), nil
 		case "e":
 			nm := m.enterBusy("Exporting every session…")
 			return nm, tea.Batch(startExport(nm.events, nm.configDir, nm.version), waitForEvent(nm.events), m.spinner.Tick)
@@ -856,7 +988,41 @@ func (m model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
-	case modeRecvCode, modeInputPath:
+	case modePxAssist:
+		return m.handleAssistKey(msg)
+
+	case modePxSelect:
+		return m.handleSelectKey(msg)
+
+	case modePxTarget:
+		switch key {
+		case "up", "k":
+			if m.pxCursor > 0 {
+				m.pxCursor--
+			}
+		case "down", "j":
+			if m.pxCursor < len(m.pxTargets)-1 {
+				m.pxCursor++
+			}
+		case "g":
+			if m.pxTargets[m.pxCursor] == agent.ClaudeCode {
+				m.pxTeleport = !m.pxTeleport
+			}
+		case "esc", "q":
+			m.pxConvs = nil
+			m.mode = modeList
+		case "enter":
+			bound, err := agent.Resolve(m.pxTargets[m.pxCursor], m.targetOverride(m.pxTargets[m.pxCursor]))
+			if err != nil {
+				return m.toResult("Could not open that tool.", err.Error(), true), nil
+			}
+			nm := m.enterBusy("Importing " + fmt.Sprint(len(m.pxConvs)) + " conversations…")
+			nm.reload = true
+			return nm, tea.Batch(startPerplexityImport(nm.events, bound, nm.pxConvs, nm.pxTeleport && m.pxTargets[m.pxCursor] == agent.ClaudeCode), waitForEvent(nm.events), m.spinner.Tick)
+		}
+		return m, nil
+
+	case modeRecvCode, modeInputPath, modePxPath:
 		switch key {
 		case "esc":
 			m.mode = modeList
@@ -874,6 +1040,10 @@ func (m model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.events = make(chan tea.Msg, 64)
 				m.mode, m.status, m.notice, m.done, m.total = modeReceive, "Connecting…", "", 0, 0
 				return m, tea.Batch(startReceive(m.events, ctx, m.tcfg, m.configDir, val), waitForEvent(m.events), m.spinner.Tick)
+			}
+			if m.mode == modePxPath {
+				nm := m.enterBusy("Reading " + filepath.Base(val) + "…")
+				return nm, tea.Batch(loadPerplexity(expandHome(val)), m.spinner.Tick)
 			}
 			nm := m.enterBusy("Importing " + filepath.Base(val) + "…")
 			return nm, tea.Batch(startImportFile(nm.events, nm.configDir, val), waitForEvent(nm.events), m.spinner.Tick)
@@ -908,6 +1078,10 @@ func (m model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.mode = modeList
 		m.resTitle, m.resBody, m.resErr = "", "", false
 		m.restartTo = ""
+		if m.reload {
+			m.reload = false
+			return m, loadSessions(m.configDir)
+		}
 		return m, nil
 
 	case modeHelp:
@@ -924,8 +1098,10 @@ func (m model) routeToChild(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch m.mode {
 	case modeList:
 		m.list, cmd = m.list.Update(msg)
-	case modeRecvCode, modeInputPath:
+	case modeRecvCode, modeInputPath, modePxPath:
 		m.input, cmd = m.input.Update(msg)
+	case modePxAssist, modePxSelect:
+		m.pxList, cmd = m.pxList.Update(msg)
 	}
 	return m, cmd
 }
@@ -1003,6 +1179,8 @@ func (m *model) startInput(md mode) model {
 	m.input.SetValue("")
 	if md == modeRecvCode {
 		m.input.Placeholder = "7-crossover-marbles"
+	} else if md == modePxPath {
+		m.input.Placeholder = "path/to/user_data_export.zip"
 	} else {
 		m.input.Placeholder = "path/to/entangle-session.tgz"
 	}
@@ -1047,6 +1225,7 @@ func (m *model) layout() {
 		h = 3
 	}
 	m.list.SetSize(m.width, h)
+	m.resizePicker()
 }
 
 // ---- views ----------------------------------------------------------------
@@ -1068,6 +1247,14 @@ func (m model) View() string {
 		return m.centered(m.transferView("Receiving a session"))
 	case modeInputPath:
 		return m.centered(m.inputView("Import a bundle", "Path to a .tgz bundle:", "A file exported or shared with you."))
+	case modePxPath:
+		return m.centered(m.inputView("Import a Perplexity history", "Path to the data export (.zip) from Perplexity:", "Settings, then \"Download your data\". Only the conversations are read."))
+	case modePxTarget:
+		return m.centered(m.pxTargetView())
+	case modePxSelect:
+		return m.centered(m.selectView())
+	case modePxAssist:
+		return m.centered(m.assistView())
 	case modeBusy:
 		return m.centered(m.busyView())
 	case modeUpdate:
@@ -1127,6 +1314,10 @@ func (m model) helpView() string {
 	}
 	rows = append(rows,
 		row("i", "import: restore a backup or shared file here"),
+		row("p", "perplexity: turn a Perplexity data export into sessions"),
+		row("", "for Claude Code, Kilo Code or opencode"),
+		row("", "pick which conversations (space, a = all, n = none)"),
+		row("", "g on the target screen: then pick some to move to claude.ai"),
 		"",
 		head("Other"),
 		row("c", "context: include project memory in a share ("+ctx+" now)"),
@@ -1183,7 +1374,7 @@ func (m model) footerView() string {
 	}
 	line1 := strings.Join([]string{
 		keyHint("↵", "send"), keyHint("s", "share to file"), keyHint("r", "receive"),
-		keyHint("e", "export"), keyHint("i", "import"), keyHint("u", "update"),
+		keyHint("e", "export"), keyHint("i", "import"), keyHint("p", "perplexity"), keyHint("u", "update"),
 	}, dimStyle.Render("   "))
 	hints := []string{keyHint("/", "search"), keyHint("c", "context: "+ctx)}
 	// The tool switch is only offered when there is a second tool to switch to.
@@ -1303,6 +1494,44 @@ func (m model) inputView(title, prompt, hint string) string {
 		keyHint("↵", "go")+"    "+keyHint("esc", "cancel"),
 	)
 	return cardStyle.Render(body)
+}
+
+// pxTargetView asks which installed tool the conversations should land in.
+func (m model) pxTargetView() string {
+	project, _ := perplexity.DefaultProject()
+	if m.pxTeleport {
+		project, _ = perplexity.DefaultAnchorDir()
+	}
+	rows := []string{
+		accentStyle.Bold(true).Render("Import into which tool?"),
+		"",
+		dimStyle.Render(fmt.Sprintf("%d Perplexity conversations found.", len(m.pxConvs))),
+		"",
+	}
+	for i, id := range m.pxTargets {
+		name := toolName(id)
+		if i == m.pxCursor {
+			rows = append(rows, accentStyle.Bold(true).Render("› "+name))
+		} else {
+			rows = append(rows, "  "+taglineStyle.Render(name))
+		}
+	}
+	rows = append(rows, "")
+	hints := keyHint("↑↓", "choose") + "    " + keyHint("↵", "import") + "    " + keyHint("esc", "cancel")
+	if m.pxTargets[m.pxCursor] == agent.ClaudeCode {
+		state := "off"
+		if m.pxTeleport {
+			state = "on"
+		}
+		rows = append(rows, keyHint("g", "prepare for moving to claude.ai: "+state),
+			mutedStyle.Render("  uses gh to make a private GitHub repo; holds no chats"), "")
+	}
+	rows = append(rows,
+		mutedStyle.Render("They are attached to "+project+","),
+		mutedStyle.Render("so your real projects' history stays clean."),
+		"",
+		hints)
+	return cardStyle.Render(lipgloss.JoinVertical(lipgloss.Left, rows...))
 }
 
 func (m model) updateView() string {
@@ -1444,4 +1673,24 @@ func min(a, b int) int {
 		return a
 	}
 	return b
+}
+
+// expandHome turns a leading ~ into the home directory, which a shell would do
+// but a text field does not.
+func expandHome(p string) string {
+	if p == "~" || strings.HasPrefix(p, "~/") {
+		if home, err := os.UserHomeDir(); err == nil {
+			return filepath.Join(home, strings.TrimPrefix(p, "~"))
+		}
+	}
+	return p
+}
+
+// targetOverride is the --config-dir to use for a tool. That flag has only ever
+// named the Claude Code directory, so no other tool is handed it.
+func (m model) targetOverride(id agent.ID) string {
+	if id == agent.ClaudeCode {
+		return m.configDir
+	}
+	return ""
 }

@@ -137,6 +137,8 @@ func dispatch(args []string) error {
 		return runExport(args[1:])
 	case "import":
 		return runImport(args[1:])
+	case "import-perplexity":
+		return runImportPerplexity(args[1:])
 	case "inspect":
 		return runInspect(args[1:])
 	case "verify":
@@ -166,7 +168,7 @@ func dispatch(args []string) error {
 		printHelp()
 		return nil
 	default:
-		return fmt.Errorf("unknown command %q (try: tui, sessions, send, send-file, receive, receive-file, share, export, import)", args[0])
+		return fmt.Errorf("unknown command %q (try: tui, sessions, send, send-file, receive, receive-file, share, export, import, import-perplexity)", args[0])
 	}
 }
 
@@ -177,6 +179,7 @@ func printHelp() {
 		"  entangle tui             open the interactive cockpit explicitly\n" +
 		"  entangle export  [--out FILE] [--config-dir DIR]\n" +
 		"  entangle import  <bundle> [--dry-run] [--map OLD=NEW]... [--project P]... [--target-os OS] [--overwrite] [--deep] [--yes]\n" +
+		"  entangle import-perplexity <export.zip> [--to claude|kilo|opencode] [--project DIR] [--match TEXT] [--limit N] [--list] [--dry-run] [--teleport] [--remove] [--yes]\n" +
 		"  entangle inspect <bundle>\n" +
 		"  entangle verify  [--config-dir DIR]\n" +
 		"  entangle sessions [--tool all|claude-code|codex|opencode|kilo|cline] [--project P] [--config-dir DIR] [--json]\n" +
