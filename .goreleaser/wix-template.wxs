@@ -1,0 +1,95 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi"
+     xmlns:util="http://schemas.microsoft.com/wix/UtilExtension">
+  <Product Id="*" Name="entangle" Language="1033" Version="!(bind.Product.Version)"
+           Manufacturer="sctg-development" UpgradeCode="a7130528-fc6c-4636-be89-3d0af3096fd0">
+    <Package InstallerVersion="500" Compressed="yes" InstallScope="perMachine" />
+
+    <MajorUpgrade DowngradeErrorMessage="A newer version of entangle is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <Property Id="WIXUI_INSTALLDIR" Value="INSTALLFOLDER" />
+    <Property Id="ALLUSERS" Value="2" />
+    <Property Id="MSIINSTALLPERUSER" Value="" />
+    <Property Id="INSTALLSCOPE" Value="perMachine" />
+
+    <UIRef Id="WixUI_InstallDir" />
+    <UIRef Id="WixUI_ErrorProgressText" />
+
+    <Feature Id="ProductFeature" Title="entangle" Level="1">
+      <ComponentGroupRef Id="ProductComponents" />
+    </Feature>
+
+    <Binary Id="License" SourceFile="!(wix.LicenseFile)" />
+
+    <WixVariable Id="WixUILicenseRtf" Value="License" />
+  </Product>
+
+  <Fragment>
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="ProgramFiles64Folder" Name="PFiles">
+        <Directory Id="INSTALLFOLDER" Name="entangle" />
+      </Directory>
+      <Directory Id="LocalAppDataFolder" Name="AppData">
+        <Directory Id="UserInstallFolder" Name="entangle" />
+      </Directory>
+    </Directory>
+  </Fragment>
+
+  <Fragment>
+    <ComponentGroup Id="ProductComponents" Directory="INSTALLFOLDER">
+      <Component Id="entangle.exe" Guid="{E81BD8A5-626D-4AA2-B28C-3B725327652C}">
+        <File Id="entangle.exe" Source="!(wix.entangle.exe)" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <ComponentGroup Id="UserProductComponents" Directory="UserInstallFolder">
+      <Component Id="entangle.exe.user" Guid="{656724E8-8113-42BC-8FB5-162750025B12}">
+        <File Id="entangle.exe.user" Source="!(wix.entangle.exe)" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+  </Fragment>
+
+  <Fragment>
+    <util:Environment Id="SystemPath"
+                      Name="PATH"
+                      Value="[INSTALLFOLDER]"
+                      Separator=";"
+                      Action="set"
+                      Part="machine"
+                      Permanent="yes"
+                      System="yes" />
+    <util:Environment Id="UserPath"
+                      Name="PATH"
+                      Value="[UserInstallFolder]"
+                      Separator=";"
+                      Action="set"
+                      Part="user"
+                      Permanent="yes" />
+  </Fragment>
+
+  <Fragment>
+    <InstallExecuteSequence>
+      <Custom Action="SetInstallScope" After="CostFinalize">NOT Installed</Custom>
+      <Custom Action="SetInstallFolder" After="SetInstallScope">NOT Installed</Custom>
+    </InstallExecuteSequence>
+
+    <CustomAction Id="SetInstallScope"
+                  Property="INSTALLSCOPE"
+                  Value="perMachine"
+                  Execute="immediate" />
+    <CustomAction Id="SetInstallScopeUser"
+                  Property="INSTALLSCOPE"
+                  Value="perUser"
+                  Execute="immediate" />
+
+    <CustomAction Id="SetInstallFolder"
+                  Property="INSTALLFOLDER"
+                  Value="[ProgramFiles64Folder]entangle\"
+                  Execute="immediate" />
+    <CustomAction Id="SetInstallFolderUser"
+                  Property="INSTALLFOLDER"
+                  Value="[LocalAppDataFolder]entangle\"
+                  Execute="immediate" />
+  </Fragment>
+</Wix>
