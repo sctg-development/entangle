@@ -60,25 +60,6 @@ nfpms:
     license: "MIT"
     formats: [deb, rpm]
 
-wix:
-  - id: msi-installer
-    binary_ids: [entangle]
-    license_file: LICENSE
-    manufacturer: "sctg-development"
-    product_name: "entangle"
-    upgrade_code: "a7130528-fc6c-4636-be89-3d0af3096fd0"
-    version: "{{ .Version }}"
-    template: ".goreleaser/wix-template.wxs"
-    outputs:
-      - "entangle-{{ .Version }}-windows-{{ .Arch }}.msi"
-
-nsis:
-  - id: exe-installer
-    binary_ids: [entangle]
-    license_file: LICENSE
-    installer_name: "entangle-{{ .Version }}-windows-{{ .Arch }}.exe"
-    script_template: ".goreleaser/nsis-template.nsi"
-
 release:
   github:
     owner: sctg-development

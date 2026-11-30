@@ -3,6 +3,8 @@ name: Release
 # Tag a commit (e.g. `git tag v0.3.1 && git push --tags`) to build every
 # OS/arch, publish a GitHub Release with checksums, and update the Homebrew tap
 # and the .deb/.rpm packages, all via GoReleaser (see .goreleaser.yaml).
+# The Windows installers (.msi via WiX, .exe via NSIS, both open source; sources
+# in installer/windows/) are built in a second job and attached to the release.
 # Manual run via workflow_dispatch builds artifacts without publishing.
 on:
   push:
@@ -63,3 +65,85 @@ jobs:
           name: release-artifacts
           path: dist/
           retention-days: 90
+
+  windows-installers:
+    needs: release
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Compute version
+        id: ver
+        shell: pwsh
+        run: |
+          if ('${{ needs.release.outputs.is-publish }}' -eq 'true') {
+            $full = '${{ github.ref_name }}'.TrimStart('v')
+          } else {
+            $full = '0.0.0-snapshot'
+          }
+          # MSI versions must be numeric x.y.z
+          $msi = ($full -split '[-+]')[0]
+          "full=$full" >> $env:GITHUB_OUTPUT
+          "msi=$msi" >> $env:GITHUB_OUTPUT
+
+      - name: Build entangle.exe
+        shell: pwsh
+        env:
+          CGO_ENABLED: '0'
+          GOOS: windows
+          GOARCH: amd64
+        run: |
+          go build -trimpath -ldflags "-s -w -X github.com/sctg-development/entangle/internal/cli.version=${{ steps.ver.outputs.full }}" -o build/entangle.exe .
+
+      - name: Install NSIS and WiX
+        shell: pwsh
+        run: |
+          choco install nsis -y --no-progress
+          "C:\Program Files (x86)\NSIS" >> $env:GITHUB_PATH
+          dotnet tool install --global wix --version 5.0.2
+          wix extension add --global WixToolset.UI.wixext/5.0.2
+
+      - name: Build EXE installer (NSIS)
+        shell: pwsh
+        run: |
+          $out = "$PWD\build\entangle-${{ steps.ver.outputs.full }}-windows-amd64.exe"
+          Push-Location installer/windows
+          makensis /V2 "/DVERSION=${{ steps.ver.outputs.msi }}" "/DEXE_FILE=$PWD\..\..\build\entangle.exe" "/DLICENSE_FILE=$PWD\..\..\LICENSE" "/DOUT_FILE=$out" entangle.nsi
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Pop-Location
+
+      - name: Build MSI installer (WiX)
+        shell: pwsh
+        run: |
+          # WiX's license dialog needs RTF; wrap the plain-text LICENSE.
+          $txt = (Get-Content LICENSE -Raw) -replace '\\','\\\\' -replace '\{','\{' -replace '\}','\}' -replace "`r?`n",'\par '
+          Set-Content build\license.rtf "{\rtf1\ansi\deff0{\fonttbl{\f0 Courier New;}}\f0\fs18 $txt}" -Encoding ASCII
+          wix build -arch x64 -ext WixToolset.UI.wixext `
+            -d Version=${{ steps.ver.outputs.msi }} `
+            -d ExeFile=build\entangle.exe `
+            -d LicenseRtf=build\license.rtf `
+            installer\windows\entangle.wxs `
+            -o build\entangle-${{ steps.ver.outputs.full }}-windows-amd64.msi
+
+      - name: Upload installers (test run)
+        if: needs.release.outputs.is-publish == 'false'
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows-installers
+          path: |
+            build/*.msi
+            build/*.exe
+          retention-days: 90
+
+      - name: Attach installers to the GitHub Release
+        if: needs.release.outputs.is-publish == 'true'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release upload '${{ github.ref_name }}' (Get-ChildItem build\entangle-*.msi, build\entangle-*-windows-*.exe | ForEach-Object FullName) --clobber --repo '${{ github.repository }}'

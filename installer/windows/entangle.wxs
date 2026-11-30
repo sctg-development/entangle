@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  entangle MSI (WiX v5). Build:
+    wix build -arch x64 -ext WixToolset.UI.wixext -d Version=1.2.3 -d ExeFile=entangle.exe
+              -d LicenseRtf=license.rtf entangle.wxs -o entangle.msi
+  The WixUI_Advanced wizard asks "Just for me" (per-user, no admin) or
+  "All users" (Program Files, needs admin). entangle.exe is added to the matching
+  PATH (user or system) and removed again on uninstall.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+  <Package Name="entangle" Manufacturer="sctg-development" Version="$(Version)"
+           UpgradeCode="a7130528-fc6c-4636-be89-3d0af3096fd0"
+           Scope="perUserOrMachine" Compressed="yes">
+    <MajorUpgrade DowngradeErrorMessage="A newer version of entangle is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <Property Id="ApplicationFolderName" Value="entangle" />
+    <Property Id="WixAppFolder" Value="WixPerMachineFolder" />
+    <WixVariable Id="WixUILicenseRtf" Value="$(LicenseRtf)" />
+    <ui:WixUI Id="WixUI_Advanced" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="APPLICATIONFOLDER" Name="entangle" />
+    </StandardDirectory>
+
+    <Feature Id="Main" Title="entangle" Level="1">
+      <ComponentGroupRef Id="AppFiles" />
+    </Feature>
+  </Package>
+
+  <Fragment>
+    <ComponentGroup Id="AppFiles" Directory="APPLICATIONFOLDER">
+      <Component Id="ExeComponent" Guid="E81BD8A5-626D-4AA2-B28C-3B725327652C">
+        <File Id="EntangleExe" Source="$(ExeFile)" KeyPath="yes" />
+      </Component>
+
+      <!-- All users: system PATH. ALLUSERS is 1 for a per-machine install. -->
+      <Component Id="PathMachine" Guid="3F0C9E1B-6D0A-4F58-9B83-5C2F1A7E4D10" Condition="ALLUSERS=1">
+        <RegistryValue Root="HKLM" Key="Software\entangle" Name="PathMachine" Type="integer" Value="1" KeyPath="yes" />
+        <Environment Id="PathSystem" Name="PATH" Value="[APPLICATIONFOLDER]" Action="set"
+                     Part="last" System="yes" Permanent="no" />
+      </Component>
+
+      <!-- Current user only: user PATH. -->
+      <Component Id="PathUser" Guid="B6A2D4C7-1E53-4A09-8C6F-92D07B3E5A21" Condition="NOT (ALLUSERS=1)">
+        <RegistryValue Root="HKCU" Key="Software\entangle" Name="PathUser" Type="integer" Value="1" KeyPath="yes" />
+        <Environment Id="PathCurrentUser" Name="PATH" Value="[APPLICATIONFOLDER]" Action="set"
+                     Part="last" System="no" Permanent="no" />
+      </Component>
+    </ComponentGroup>
+  </Fragment>
+</Wix>
