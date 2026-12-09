@@ -75,14 +75,14 @@ Section "Install"
   ${EndIf}
 
   ; Start-menu entry that opens the Claude multi-account picker (pin it to the
-  ; taskbar). Per-account shortcuts are made later by: entangle --launch-clode --dock
+  ; taskbar). Per-account shortcuts are made later by: entangle --launch-claude --dock
   ${If} $MultiUser.InstallMode == "AllUsers"
     SetShellVarContext all
   ${Else}
     SetShellVarContext current
   ${EndIf}
   CreateDirectory "$SMPROGRAMS\Entangle Claude"
-  CreateShortCut "$SMPROGRAMS\Entangle Claude\Entangle Claude (choose).lnk" "$INSTDIR\entangle.exe" "--launch-clode --menu" "$INSTDIR\entangle.exe" 0
+  CreateShortCut "$SMPROGRAMS\Entangle Claude\Entangle Claude (choose).lnk" "$INSTDIR\entangle.exe" "--launch-claude --menu" "$INSTDIR\entangle.exe" 0
 
   ; Add/Remove Programs entry (HKLM or HKCU depending on install mode)
   WriteRegStr SHCTX "${UNINST_KEY}" "DisplayName" "${APPNAME}"

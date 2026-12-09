@@ -1,4 +1,4 @@
-// Dock launcher for one entangle Claude account. Built by `entangle --launch-clode --dock`.
+// Dock launcher for one entangle Claude account. Built by `entangle --launch-claude --dock`.
 // Click the icon: a menu pops up. Right-click it while running: the same menu in the Dock.
 import AppKit
 
@@ -150,7 +150,7 @@ final class Delegate: NSObject, NSApplicationDelegate {
             // Terminal needs a script to run; a .command file opens in the user's terminal.
             let script = NSTemporaryDirectory() + "entangle-claude-\(nick).command"
             let q = entangle.replacingOccurrences(of: "'", with: "'\\''")
-            let body = "#!/bin/zsh -l\nexec '\(q)' --claude-lauch cli --account '\(nick)' --yes\n"
+            let body = "#!/bin/zsh -l\nexec '\(q)' --claude-launch cli --account '\(nick)' --yes\n"
             try? body.write(toFile: script, atomically: true, encoding: .utf8)
             try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script)
             NSWorkspace.shared.open(URL(fileURLWithPath: script))
@@ -158,7 +158,7 @@ final class Delegate: NSObject, NSApplicationDelegate {
         }
         let p = Process()
         p.executableURL = URL(fileURLWithPath: entangle)
-        p.arguments = ["--claude-lauch", target, "--account", nick, "--yes"]
+        p.arguments = ["--claude-launch", target, "--account", nick, "--yes"]
         let err = Pipe()
         p.standardError = err
         p.terminationHandler = { proc in

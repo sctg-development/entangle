@@ -23,8 +23,7 @@ import (
 )
 
 // isLauncherArg reports whether an argument selects the multi-account launcher.
-// The misspelled forms (--claude-lauch, --launch-clode) are accepted on purpose:
-// they are what people type, and a rejected flag costs more than an alias.
+// Only the two canonical spellings are accepted, on purpose: no misspelled aliases.
 func isLauncherArg(a string) bool {
 	if !strings.HasPrefix(a, "-") {
 		return false
@@ -34,7 +33,7 @@ func isLauncherArg(a string) bool {
 		a = a[:i]
 	}
 	switch a {
-	case "claude-launch", "claude-lauch", "launch-claude", "launch-clode":
+	case "claude-launch", "launch-claude":
 		return true
 	}
 	return false
@@ -42,10 +41,10 @@ func isLauncherArg(a string) bool {
 
 // runLauncher handles:
 //
-//	entangle --claude-lauch <cli|claude|code|vscode|desktop|app> --account NICK [-- tool args]
-//	entangle --launch-clode                       list accounts
-//	entangle --launch-clode --account NICK --send    send a backup to another computer
-//	entangle --launch-clode --account NICK --export  write a backup tarball
+//	entangle --claude-launch <cli|claude|code|vscode|desktop|app> --account NICK [-- tool args]
+//	entangle --launch-claude                       list accounts
+//	entangle --launch-claude --account NICK --send    send a backup to another computer
+//	entangle --launch-claude --account NICK --export  write a backup tarball
 func runLauncher(args []string) error {
 	// Everything after a bare "--" belongs to the launched tool, untouched.
 	var passthrough []string
@@ -58,14 +57,12 @@ func runLauncher(args []string) error {
 	}
 
 	fs := flag.NewFlagSet("launch", flag.ContinueOnError)
-	var target string
-	for _, n := range []string{"claude-launch", "claude-lauch"} {
-		fs.StringVar(&target, n, "", "what to launch: cli|claude, code|vscode, desktop|app")
-	}
-	var list bool
-	for _, n := range []string{"launch-claude", "launch-clode"} {
-		fs.BoolVar(&list, n, false, "manage Claude accounts (list; with --send or --export, back one up)")
-	}
+	// --claude-launch and --launch-claude are the same flag. It takes an optional
+	// target ("--claude-launch code" or "--claude-launch=code"); as a bool-style
+	// flag it never swallows the next word, which is resolved below.
+	var lf launchFlag
+	fs.Var(&lf, "claude-launch", "what to launch: cli|claude, code|vscode, desktop|app (omit to manage accounts)")
+	fs.Var(&lf, "launch-claude", "same as --claude-launch")
 	account := fs.String("account", "", "account nickname (its own config directory)")
 	send := fs.Bool("send", false, "send a backup of the account and its sessions to another computer")
 	export := fs.Bool("export", false, "export a backup of the account and its sessions to a tarball")
@@ -85,11 +82,17 @@ func runLauncher(args []string) error {
 	if err != nil {
 		return err
 	}
+	target := lf.target
+	if target == "" && len(pos) > 0 {
+		if _, err := launcher.ParseTarget(pos[0]); err == nil {
+			target, pos = pos[0], pos[1:]
+		}
+	}
 	passthrough = append(pos, passthrough...)
 
 	switch {
-	case target != "" && (list || *send || *export):
-		return errors.New("--claude-lauch cannot be combined with --launch-clode, --send or --export")
+	case target != "" && (*send || *export || *dock || *menu):
+		return errors.New("a launch target cannot be combined with --send, --export, --dock or --menu")
 	case target != "":
 		return launchAccount(target, *account, passthrough, *yes)
 	case *menu:
@@ -107,7 +110,7 @@ func runLauncher(args []string) error {
 			return err
 		}
 		if !a.Exists {
-			return fmt.Errorf("account %q does not exist (see: entangle --launch-clode)", *account)
+			return fmt.Errorf("account %q does not exist (see: entangle --launch-claude)", *account)
 		}
 		if *export {
 			return exportAccount(a, *out)
@@ -118,6 +121,18 @@ func runLauncher(args []string) error {
 	default:
 		return listAccounts(*account)
 	}
+}
+
+// launchFlag backs both spellings of the launcher flag.
+type launchFlag struct{ target string }
+
+func (f *launchFlag) String() string   { return f.target }
+func (f *launchFlag) IsBoolFlag() bool { return true }
+func (f *launchFlag) Set(v string) error {
+	if v != "" && v != "true" {
+		f.target = v
+	}
+	return nil
 }
 
 func missingAccount() error {
@@ -140,7 +155,7 @@ func listAccounts(only string) error {
 	root, _ := launcher.Root()
 	if len(infos) == 0 {
 		fmt.Println("No Claude accounts yet. Create one by launching it:")
-		fmt.Println("  entangle --claude-lauch cli --account NICKNAME")
+		fmt.Println("  entangle --claude-launch cli --account NICKNAME")
 		fmt.Println("accounts live under", root)
 		return nil
 	}
@@ -291,7 +306,7 @@ func runDock(nick string, remove, pin bool) error {
 			return err
 		}
 		if !a.Exists {
-			return fmt.Errorf("account %q does not exist (see: entangle --launch-clode)", nick)
+			return fmt.Errorf("account %q does not exist (see: entangle --launch-claude)", nick)
 		}
 		names = []string{nick}
 	} else if !remove {
@@ -303,7 +318,7 @@ func runDock(nick string, remove, pin bool) error {
 			names = append(names, i.Nick)
 		}
 		if len(names) == 0 {
-			return errors.New("no accounts yet; create one first: entangle --claude-lauch cli --account NICKNAME")
+			return errors.New("no accounts yet; create one first: entangle --claude-launch cli --account NICKNAME")
 		}
 	}
 	if remove {
@@ -331,7 +346,7 @@ func runDock(nick string, remove, pin bool) error {
 			fmt.Printf("\nDrag the apps from %s into the Dock (or re-run with --pin).\n", dir)
 		}
 		fmt.Println("Click an icon for the menu; right-click it once it is running for the same menu in the Dock.")
-		fmt.Println("Accounts created later need another `entangle --launch-clode --dock`.")
+		fmt.Println("Accounts created later need another `entangle --launch-claude --dock`.")
 	} else {
 		fmt.Printf("\nShortcuts are in the Start menu under %q; right-click one > Pin to taskbar.\n", filepath.Base(dir))
 	}
@@ -345,7 +360,7 @@ func runMenu() error {
 		return err
 	}
 	if len(infos) == 0 {
-		return errors.New("no accounts yet; create one first: entangle --claude-lauch cli --account NICKNAME")
+		return errors.New("no accounts yet; create one first: entangle --claude-launch cli --account NICKNAME")
 	}
 	in := bufio.NewReader(os.Stdin)
 	ask := func(n int) int {
