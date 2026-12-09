@@ -1,0 +1,386 @@
+package cli
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"text/tabwriter"
+	"time"
+
+	"github.com/gowtham-sai-yadav/entangle/internal/exporter"
+	"github.com/gowtham-sai-yadav/entangle/internal/handoff"
+	"github.com/gowtham-sai-yadav/entangle/internal/launcher"
+	"github.com/gowtham-sai-yadav/entangle/internal/transfer"
+)
+
+// isLauncherArg reports whether an argument selects the multi-account launcher.
+// The misspelled forms (--claude-lauch, --launch-clode) are accepted on purpose:
+// they are what people type, and a rejected flag costs more than an alias.
+func isLauncherArg(a string) bool {
+	if !strings.HasPrefix(a, "-") {
+		return false
+	}
+	a = strings.TrimLeft(a, "-")
+	if i := strings.IndexByte(a, '='); i >= 0 {
+		a = a[:i]
+	}
+	switch a {
+	case "claude-launch", "claude-lauch", "launch-claude", "launch-clode":
+		return true
+	}
+	return false
+}
+
+// runLauncher handles:
+//
+//	entangle --claude-lauch <cli|claude|code|vscode|desktop|app> --account NICK [-- tool args]
+//	entangle --launch-clode                       list accounts
+//	entangle --launch-clode --account NICK --send    send a backup to another computer
+//	entangle --launch-clode --account NICK --export  write a backup tarball
+func runLauncher(args []string) error {
+	// Everything after a bare "--" belongs to the launched tool, untouched.
+	var passthrough []string
+	for i, a := range args {
+		if a == "--" {
+			passthrough = args[i+1:]
+			args = args[:i]
+			break
+		}
+	}
+
+	fs := flag.NewFlagSet("launch", flag.ContinueOnError)
+	var target string
+	for _, n := range []string{"claude-launch", "claude-lauch"} {
+		fs.StringVar(&target, n, "", "what to launch: cli|claude, code|vscode, desktop|app")
+	}
+	var list bool
+	for _, n := range []string{"launch-claude", "launch-clode"} {
+		fs.BoolVar(&list, n, false, "manage Claude accounts (list; with --send or --export, back one up)")
+	}
+	account := fs.String("account", "", "account nickname (its own config directory)")
+	send := fs.Bool("send", false, "send a backup of the account and its sessions to another computer")
+	export := fs.Bool("export", false, "export a backup of the account and its sessions to a tarball")
+	out := fs.String("out", "", "tarball path for --export")
+	dock := fs.Bool("dock", false, "create Dock apps (macOS) / Start-menu shortcuts (Windows) that launch an account's Desktop, CLI or VS Code")
+	remove := fs.Bool("remove", false, "with --dock: delete those launchers instead")
+	pin := fs.Bool("pin", false, "with --dock on macOS: also add the apps to the Dock")
+	menu := fs.Bool("menu", false, "pick an account and what to launch from a terminal menu")
+	yes := fs.Bool("yes", false, "skip confirmation prompts")
+	appID := fs.String("app-id", envOr("ENTANGLE_APP_ID", ""), "wormhole AppID")
+	rendezvous := fs.String("rendezvous", envOr("ENTANGLE_RENDEZVOUS", ""), "rendezvous server URL")
+	relay := fs.String("relay", envOr("ENTANGLE_RELAY", ""), "transit relay host:port")
+	words := fs.Int("code-words", 2, "number of words in the transfer code")
+	wordlistFlag := fs.String("wordlist", envOr("ENTANGLE_WORDLIST", ""), "wordlist to use: en, fr, de, es, it, pt, or a file")
+	timeout := fs.Duration("timeout", 15*time.Minute, "give up if the peer does not connect within this time")
+	pos, err := parseInterleaved(fs, args)
+	if err != nil {
+		return err
+	}
+	passthrough = append(pos, passthrough...)
+
+	switch {
+	case target != "" && (list || *send || *export):
+		return errors.New("--claude-lauch cannot be combined with --launch-clode, --send or --export")
+	case target != "":
+		return launchAccount(target, *account, passthrough, *yes)
+	case *menu:
+		return runMenu()
+	case *dock:
+		return runDock(*account, *remove, *pin)
+	case *send && *export:
+		return errors.New("choose one of --send or --export")
+	case *send || *export:
+		if *account == "" {
+			return missingAccount()
+		}
+		a, err := launcher.Lookup(*account)
+		if err != nil {
+			return err
+		}
+		if !a.Exists {
+			return fmt.Errorf("account %q does not exist (see: entangle --launch-clode)", *account)
+		}
+		if *export {
+			return exportAccount(a, *out)
+		}
+		tcfg := transfer.Config{AppID: *appID, RendezvousURL: *rendezvous, TransitRelay: *relay,
+			CodeWords: *words, WordlistGenerator: getWordlistGenerator(*wordlistFlag)}
+		return sendAccount(a, tcfg, *timeout, *yes)
+	default:
+		return listAccounts(*account)
+	}
+}
+
+func missingAccount() error {
+	msg := "--account NICKNAME is required"
+	if infos, _ := launcher.List(); len(infos) > 0 {
+		var names []string
+		for _, i := range infos {
+			names = append(names, i.Nick)
+		}
+		msg += " (known accounts: " + strings.Join(names, ", ") + ")"
+	}
+	return errors.New(msg)
+}
+
+func listAccounts(only string) error {
+	infos, err := launcher.List()
+	if err != nil {
+		return err
+	}
+	root, _ := launcher.Root()
+	if len(infos) == 0 {
+		fmt.Println("No Claude accounts yet. Create one by launching it:")
+		fmt.Println("  entangle --claude-lauch cli --account NICKNAME")
+		fmt.Println("accounts live under", root)
+		return nil
+	}
+	tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
+	fmt.Fprintln(tw, "ACCOUNT\tLOGIN\tPROJECTS\tSESSIONS\tCONFIG DIR")
+	shown := 0
+	for _, i := range infos {
+		if only != "" && i.Nick != only {
+			continue
+		}
+		login := i.Email
+		if login == "" {
+			login = "(not logged in)"
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%d\t%d\t%s\n", i.Nick, login, i.Projects, i.Sessions, i.ConfigDir)
+		shown++
+	}
+	tw.Flush()
+	if only != "" && shown == 0 {
+		return fmt.Errorf("no account named %q", only)
+	}
+	return nil
+}
+
+func launchAccount(targetName, nick string, extra []string, yes bool) error {
+	t, err := launcher.ParseTarget(targetName)
+	if err != nil {
+		return err
+	}
+	if nick == "" {
+		return missingAccount()
+	}
+	a, err := launcher.Lookup(nick)
+	if err != nil {
+		return err
+	}
+	if !a.Exists {
+		// A typo would otherwise silently mint an empty account.
+		fmt.Printf("Account %q does not exist yet; it would be created at\n  %s\n", nick, filepath.Dir(a.ConfigDir))
+		if !yes && !confirm("Create it?") {
+			fmt.Println("Aborted.")
+			return nil
+		}
+		if err := launcher.Create(a); err != nil {
+			return err
+		}
+		fmt.Println("Created. You will need to log in once (run /login in Claude).")
+	}
+	if t == launcher.Code {
+		launcher.SeedVSCode(a)
+	}
+	spec, err := launcher.Plan(t, a, extra)
+	if err != nil {
+		return err
+	}
+	cmd := exec.Command(spec.Path, spec.Args...)
+	cmd.Env = append(os.Environ(), spec.Env...)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+
+	if !spec.Foreground {
+		return cmd.Run()
+	}
+	// The CLI owns the terminal and receives Ctrl-C itself; this process must
+	// outlive it to report the exit status, so it ignores the signal.
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, os.Interrupt)
+	defer signal.Stop(sig)
+	go func() {
+		for range sig {
+		}
+	}()
+	if err := cmd.Run(); err != nil {
+		var ee *exec.ExitError
+		if errors.As(err, &ee) {
+			os.Exit(ee.ExitCode())
+		}
+		return err
+	}
+	return nil
+}
+
+func exportAccount(a launcher.Account, out string) error {
+	if out == "" {
+		out = fmt.Sprintf("entangle-claude-%s-%s.tgz", a.Nick, time.Now().Format("20060102-150405"))
+	}
+	res, err := exporter.Run(exporter.Options{Out: out, ConfigDir: a.ConfigDir, Version: Version()})
+	if err != nil {
+		return err
+	}
+	fmt.Printf("Exported account %q: %d project(s), %d session(s) -> %s (%s)\n",
+		a.Nick, res.Projects, res.Sessions, res.Path, exporter.HumanSize(res.Bytes))
+	fmt.Println("Your login is not included. Restore on the other machine with:")
+	fmt.Printf("  entangle import %s --config-dir <that account's config dir>\n", filepath.Base(res.Path))
+	return nil
+}
+
+func sendAccount(a launcher.Account, tcfg transfer.Config, timeout time.Duration, yes bool) error {
+	tmp, err := os.CreateTemp("", "entangle-account-*.tgz")
+	if err != nil {
+		return err
+	}
+	tmp.Close()
+	defer os.Remove(tmp.Name())
+
+	res, err := exporter.Run(exporter.Options{Out: tmp.Name(), ConfigDir: a.ConfigDir, Version: Version()})
+	if err != nil {
+		return err
+	}
+	data, err := os.ReadFile(tmp.Name())
+	if err != nil {
+		return err
+	}
+	fmt.Printf("Account %q: %d project(s), %d session(s), %s.\n",
+		a.Nick, res.Projects, res.Sessions, exporter.HumanSize(res.Bytes))
+	fmt.Println("Transcripts are sent as they are (not scrubbed); the login is never included.")
+	if !yes && !confirm("Send this account's history over an encrypted connection?") {
+		fmt.Println("Aborted - nothing was sent.")
+		return nil
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	fmt.Println("Preparing a secure transfer...")
+	name := fmt.Sprintf("entangle-claude-%s.tgz", a.Nick)
+	err = transfer.Send(ctx, tcfg, name, data, func(code string) {
+		fmt.Printf("\nGive the other computer this code:\n\n    %s\n\n", code)
+		fmt.Println("There, run (pick the account's config dir to restore into):")
+		fmt.Printf("    %s --config-dir <config dir>\n\n", handoff.Command(code))
+		fmt.Println("Waiting for them to connect... (press Ctrl-C to cancel)")
+	}, progressPrinter("Sending"))
+	if err != nil {
+		return fmt.Errorf("send failed: %w", err)
+	}
+	fmt.Println("\nDone. The account's sessions are on the other computer.")
+	return nil
+}
+
+// runDock creates (or with remove, deletes) the platform launchers for one
+// account, or for every account when none is named.
+func runDock(nick string, remove, pin bool) error {
+	var names []string
+	if nick != "" {
+		a, err := launcher.Lookup(nick)
+		if err != nil {
+			return err
+		}
+		if !a.Exists {
+			return fmt.Errorf("account %q does not exist (see: entangle --launch-clode)", nick)
+		}
+		names = []string{nick}
+	} else if !remove {
+		infos, err := launcher.List()
+		if err != nil {
+			return err
+		}
+		for _, i := range infos {
+			names = append(names, i.Nick)
+		}
+		if len(names) == 0 {
+			return errors.New("no accounts yet; create one first: entangle --claude-lauch cli --account NICKNAME")
+		}
+	}
+	if remove {
+		gone, err := launcher.RemoveDock(names)
+		for _, g := range gone {
+			fmt.Println("removed", g)
+		}
+		return err
+	}
+	made, err := launcher.InstallDock(names)
+	if err != nil {
+		return err
+	}
+	for _, m := range made {
+		fmt.Println("created", m)
+	}
+	dir, _ := launcher.DockDir()
+	if runtime.GOOS == "darwin" {
+		if pin {
+			if err := launcher.PinToDock(made); err != nil {
+				return err
+			}
+			fmt.Println("Added to the Dock.")
+		} else {
+			fmt.Printf("\nDrag the apps from %s into the Dock (or re-run with --pin).\n", dir)
+		}
+		fmt.Println("Click an icon for the menu; right-click it once it is running for the same menu in the Dock.")
+		fmt.Println("Accounts created later need another `entangle --launch-clode --dock`.")
+	} else {
+		fmt.Printf("\nShortcuts are in the Start menu under %q; right-click one > Pin to taskbar.\n", filepath.Base(dir))
+	}
+	return nil
+}
+
+// runMenu is a terminal picker: account, then what to launch.
+func runMenu() error {
+	infos, err := launcher.List()
+	if err != nil {
+		return err
+	}
+	if len(infos) == 0 {
+		return errors.New("no accounts yet; create one first: entangle --claude-lauch cli --account NICKNAME")
+	}
+	in := bufio.NewReader(os.Stdin)
+	ask := func(n int) int {
+		for {
+			fmt.Print("> ")
+			line, err := in.ReadString('\n')
+			v, convErr := strconv.Atoi(strings.TrimSpace(line))
+			if convErr == nil && v >= 1 && v <= n {
+				return v - 1
+			}
+			if err != nil {
+				return -1
+			}
+			fmt.Printf("Enter a number from 1 to %d.\n", n)
+		}
+	}
+	fmt.Println("Claude account:")
+	for i, a := range infos {
+		login := a.Email
+		if login == "" {
+			login = "not logged in"
+		}
+		fmt.Printf("  %d) %s (%s)\n", i+1, a.Nick, login)
+	}
+	ai := ask(len(infos))
+	if ai < 0 {
+		return nil
+	}
+	fmt.Println("Launch:")
+	for i, e := range launcher.Entries {
+		fmt.Printf("  %d) %s\n", i+1, e.Label)
+	}
+	ti := ask(len(launcher.Entries))
+	if ti < 0 {
+		return nil
+	}
+	return launchAccount(string(launcher.Entries[ti].Target), infos[ai].Nick, nil, true)
+}

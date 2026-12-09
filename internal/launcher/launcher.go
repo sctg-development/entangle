@@ -1,0 +1,343 @@
+// Package launcher starts Claude (CLI, VS Code, desktop app) against one of
+// several named accounts, each with its own configuration directory so logins
+// and sessions never mix.
+//
+// Layout, under Root():
+//
+//	<nick>/config   CLAUDE_CONFIG_DIR: credentials, settings, projects/ (sessions)
+//	<nick>/vscode   VS Code --user-data-dir (a separate VS Code instance)
+//	<nick>/desktop  Claude desktop --user-data-dir (a separate Electron profile)
+//
+// The reserved account "default" is the normal ~/.claude and is launched with
+// no override at all.
+package launcher
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"sort"
+	"strings"
+
+	"github.com/gowtham-sai-yadav/entangle/internal/claudedir"
+)
+
+// DefaultAccount is the account backed by the stock ~/.claude directory.
+const DefaultAccount = "default"
+
+var nameRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+
+// ValidName reports whether nick is usable as an account name. The name becomes
+// a directory, so it is kept to a conservative set that cannot escape Root().
+func ValidName(nick string) error {
+	if !nameRE.MatchString(nick) || strings.Contains(nick, "..") {
+		return fmt.Errorf("invalid account name %q (letters, digits, '.', '_' and '-'; must start with a letter or digit)", nick)
+	}
+	return nil
+}
+
+// Root is the directory holding every named account. ENTANGLE_ACCOUNTS_DIR
+// overrides it.
+func Root() (string, error) {
+	if v := os.Getenv("ENTANGLE_ACCOUNTS_DIR"); v != "" {
+		return v, nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, ".entangle", "claude-accounts"), nil
+}
+
+// Account describes one account and where its data lives.
+type Account struct {
+	Nick       string
+	ConfigDir  string // CLAUDE_CONFIG_DIR
+	VSCodeDir  string // "" for the default account
+	DesktopDir string // "" for the default account
+	Exists     bool
+}
+
+// Lookup resolves nick to its directories without touching the disk.
+func Lookup(nick string) (Account, error) {
+	if nick == DefaultAccount {
+		p, err := claudedir.Locate("")
+		if err != nil {
+			return Account{}, err
+		}
+		return Account{Nick: nick, ConfigDir: p.ConfigDir, Exists: dirExists(p.ConfigDir)}, nil
+	}
+	if err := ValidName(nick); err != nil {
+		return Account{}, err
+	}
+	root, err := Root()
+	if err != nil {
+		return Account{}, err
+	}
+	base := filepath.Join(root, nick)
+	a := Account{
+		Nick:       nick,
+		ConfigDir:  filepath.Join(base, "config"),
+		VSCodeDir:  filepath.Join(base, "vscode"),
+		DesktopDir: filepath.Join(base, "desktop"),
+	}
+	a.Exists = dirExists(a.ConfigDir)
+	return a, nil
+}
+
+// Create makes the account's directories. It is a no-op for existing ones.
+func Create(a Account) error {
+	if a.Nick == DefaultAccount {
+		return nil
+	}
+	for _, d := range []string{a.ConfigDir, a.VSCodeDir, a.DesktopDir} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Info is one row of the account listing.
+type Info struct {
+	Account
+	Email    string // from the account's own .claude.json, "" if not logged in yet
+	Projects int
+	Sessions int
+}
+
+// List returns the default account (when ~/.claude exists) followed by every
+// named account, sorted by name.
+func List() ([]Info, error) {
+	var out []Info
+	if d, err := Lookup(DefaultAccount); err == nil && d.Exists {
+		out = append(out, inspect(d))
+	}
+	root, err := Root()
+	if err != nil {
+		return nil, err
+	}
+	entries, err := os.ReadDir(root)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	var named []Info
+	for _, e := range entries {
+		if !e.IsDir() || ValidName(e.Name()) != nil || e.Name() == DefaultAccount {
+			continue
+		}
+		a, err := Lookup(e.Name())
+		if err != nil || !a.Exists {
+			continue
+		}
+		named = append(named, inspect(a))
+	}
+	sort.Slice(named, func(i, j int) bool { return named[i].Nick < named[j].Nick })
+	return append(out, named...), nil
+}
+
+func inspect(a Account) Info {
+	info := Info{Account: a}
+	p, err := claudedir.Locate(a.ConfigDir)
+	if a.Nick == DefaultAccount {
+		// The default account keeps ~/.claude.json beside ~/.claude, not inside it.
+		p, err = claudedir.Locate("")
+	}
+	if err != nil {
+		return info
+	}
+	if data, err := os.ReadFile(p.JSONPath); err == nil {
+		var cj struct {
+			OAuth struct {
+				Email string `json:"emailAddress"`
+			} `json:"oauthAccount"`
+		}
+		if json.Unmarshal(data, &cj) == nil {
+			info.Email = cj.OAuth.Email
+		}
+	}
+	if projects, err := claudedir.Discover(p); err == nil {
+		info.Projects = len(projects)
+		for _, pr := range projects {
+			info.Sessions += pr.Sessions
+		}
+	}
+	return info
+}
+
+// Target is what gets launched.
+type Target string
+
+const (
+	CLI     Target = "cli"
+	Code    Target = "code"
+	Desktop Target = "desktop"
+)
+
+// ParseTarget accepts the canonical names and their aliases.
+func ParseTarget(s string) (Target, error) {
+	switch strings.ToLower(s) {
+	case "cli", "claude":
+		return CLI, nil
+	case "code", "vscode":
+		return Code, nil
+	case "desktop", "app":
+		return Desktop, nil
+	}
+	return "", fmt.Errorf("unknown launch target %q (use cli|claude, code|vscode, desktop|app)", s)
+}
+
+// Spec is a fully resolved command line, ready to run.
+type Spec struct {
+	Path string
+	Args []string
+	Env  []string // KEY=VALUE entries added to the inherited environment
+	// Foreground is true when the process owns the terminal (the CLI) and must
+	// be waited on; GUI launchers return as soon as the app is up.
+	Foreground bool
+}
+
+// lookPath and goos are variables so tests can drive every platform branch.
+var (
+	lookPath = exec.LookPath
+	goos     = runtime.GOOS
+	getenv   = os.Getenv
+	statFile = func(p string) bool { fi, err := os.Stat(p); return err == nil && !fi.IsDir() }
+)
+
+// Plan resolves what to run for target against account a. extra is appended to
+// the tool's own arguments (a folder for VS Code, `--resume` for the CLI...).
+func Plan(t Target, a Account, extra []string) (Spec, error) {
+	env := []string{}
+	if a.Nick != DefaultAccount {
+		env = append(env, "CLAUDE_CONFIG_DIR="+a.ConfigDir)
+	}
+	switch t {
+	case CLI:
+		path, err := lookPath("claude")
+		if err != nil {
+			return Spec{}, errors.New("the `claude` command was not found on PATH (install Claude Code first)")
+		}
+		return Spec{Path: path, Args: extra, Env: env, Foreground: true}, nil
+
+	case Code:
+		path, err := findVSCode()
+		if err != nil {
+			return Spec{}, err
+		}
+		var args []string
+		// A second VS Code window with another account must be a separate
+		// instance: without its own user-data-dir, `code` just hands the folder
+		// to the running one and the new environment is ignored.
+		if a.Nick != DefaultAccount {
+			args = append(args, "--user-data-dir", a.VSCodeDir)
+		}
+		return Spec{Path: path, Args: append(args, extra...), Env: env}, nil
+
+	case Desktop:
+		return planDesktop(a, extra, env)
+	}
+	return Spec{}, fmt.Errorf("unknown target %q", t)
+}
+
+func findVSCode() (string, error) {
+	if p, err := lookPath("code"); err == nil {
+		return p, nil
+	}
+	if goos == "darwin" {
+		const p = "/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code"
+		if statFile(p) {
+			return p, nil
+		}
+	}
+	return "", errors.New("the `code` command was not found (in VS Code: Command Palette > \"Shell Command: Install 'code' command in PATH\")")
+}
+
+func planDesktop(a Account, extra, env []string) (Spec, error) {
+	var userData []string
+	if a.Nick != DefaultAccount {
+		userData = []string{"--user-data-dir=" + a.DesktopDir}
+	}
+	// An explicit path always wins; it is also the only way on Linux, where
+	// there is no official desktop app.
+	if p := getenv("ENTANGLE_CLAUDE_DESKTOP"); p != "" {
+		return Spec{Path: p, Args: append(userData, extra...), Env: env}, nil
+	}
+	switch goos {
+	case "darwin":
+		// -n opens a new instance even when Claude is already running; the
+		// separate user-data-dir is what keeps the two profiles apart.
+		args := []string{"-n", "-a", "Claude"}
+		if len(userData)+len(extra) > 0 {
+			args = append(args, "--args")
+			args = append(args, userData...)
+			args = append(args, extra...)
+		}
+		return Spec{Path: "open", Args: args, Env: env}, nil
+	case "windows":
+		if la := getenv("LOCALAPPDATA"); la != "" {
+			p := filepath.Join(la, "AnthropicClaude", "claude.exe")
+			if statFile(p) {
+				return Spec{Path: p, Args: append(userData, extra...), Env: env}, nil
+			}
+		}
+	}
+	if p, err := lookPath("claude-desktop"); err == nil {
+		return Spec{Path: p, Args: append(userData, extra...), Env: env}, nil
+	}
+	return Spec{}, errors.New("the Claude desktop app was not found; set ENTANGLE_CLAUDE_DESKTOP to its executable")
+}
+
+// SeedVSCode copies settings.json and keybindings.json from the regular VS Code
+// profile into a new account's user-data-dir, so the second window does not
+// open bare. Existing files are never overwritten; missing sources are fine.
+func SeedVSCode(a Account) {
+	if a.VSCodeDir == "" {
+		return
+	}
+	src := vscodeUserDir()
+	if src == "" {
+		return
+	}
+	dst := filepath.Join(a.VSCodeDir, "User")
+	for _, name := range []string{"settings.json", "keybindings.json"} {
+		to := filepath.Join(dst, name)
+		if _, err := os.Stat(to); err == nil {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(src, name))
+		if err != nil {
+			continue
+		}
+		if os.MkdirAll(dst, 0o700) == nil {
+			_ = os.WriteFile(to, data, 0o600)
+		}
+	}
+}
+
+func vscodeUserDir() string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+	switch goos {
+	case "darwin":
+		return filepath.Join(home, "Library", "Application Support", "Code", "User")
+	case "windows":
+		if ad := getenv("APPDATA"); ad != "" {
+			return filepath.Join(ad, "Code", "User")
+		}
+		return ""
+	}
+	return filepath.Join(home, ".config", "Code", "User")
+}
+
+func dirExists(p string) bool {
+	fi, err := os.Stat(p)
+	return err == nil && fi.IsDir()
+}

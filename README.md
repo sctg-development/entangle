@@ -277,6 +277,44 @@ Only the conversations file is read. Profile, billing and memory rows in the spr
 are never opened. Perplexity's export has no source links, so citation markers like `[1]`
 stay as plain text.
 
+## Run Claude with several accounts
+
+Each account gets its own config directory (`~/.entangle/claude-accounts/<nick>/config`, set as
+`CLAUDE_CONFIG_DIR`), so logins and sessions never mix. VS Code and the desktop app also get their own
+profile (`--user-data-dir`), which is what lets two accounts run side by side.
+
+```bash
+entangle --claude-lauch cli     --account work    # alias: claude
+entangle --claude-lauch code    --account perso   # alias: vscode
+entangle --claude-lauch desktop --account perso   # alias: app
+entangle --claude-lauch cli --account work -- --resume   # after "--": passed to claude
+
+entangle --launch-clode                            # list accounts (default = ~/.claude)
+entangle --launch-clode --account work --send      # send its history to another computer
+entangle --launch-clode --account work --export    # or write it to a tarball (--out FILE)
+```
+
+### Dock icons and Start-menu shortcuts
+
+```bash
+entangle --launch-clode --dock            # every account (or --account NICK for one)
+entangle --launch-clode --dock --pin      # macOS: also add them to the Dock
+entangle --launch-clode --dock --remove
+entangle --launch-clode --menu            # the same choice as a terminal menu
+```
+
+- **macOS:** one app per account in `~/Applications/Entangle Claude/`, each with its own coloured icon.
+  Click it for a menu (Claude Desktop, Claude CLI, VS Code); right-click it while it is running for the
+  same menu in the Dock. macOS only shows custom Dock menus for running apps, which is why a first click
+  is needed. Building them needs `swiftc` (Xcode command line tools).
+- **Windows:** the installers add a Start-menu entry, *Entangle Claude (choose)*. `--dock` adds one shortcut per
+  account and target under *Entangle Claude* in the Start menu; right-click > Pin to taskbar.
+
+A new nickname is created on first launch (after a confirmation), then log in once with `/login`.
+Backups carry the sessions, never the login. Restore with `entangle receive <code> --config-dir DIR`
+or `entangle import <file> --config-dir DIR`. `ENTANGLE_ACCOUNTS_DIR` moves the accounts folder;
+`ENTANGLE_CLAUDE_DESKTOP` points at the desktop executable (needed on Linux).
+
 ## In your editor
 
 Prefer to stay in VS Code? The [entangle extension](vscode/) adds the same actions to the Command Palette, a status-bar button, and a sidebar: send a session by code, receive one, share to a file, or browse your sessions. It drives the CLI under the hood and offers to install it for you on first use.

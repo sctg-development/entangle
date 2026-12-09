@@ -74,6 +74,16 @@ Section "Install"
     MessageBox MB_OK|MB_ICONEXCLAMATION "Could not add entangle to PATH (code $1). You can add $INSTDIR manually."
   ${EndIf}
 
+  ; Start-menu entry that opens the Claude multi-account picker (pin it to the
+  ; taskbar). Per-account shortcuts are made later by: entangle --launch-clode --dock
+  ${If} $MultiUser.InstallMode == "AllUsers"
+    SetShellVarContext all
+  ${Else}
+    SetShellVarContext current
+  ${EndIf}
+  CreateDirectory "$SMPROGRAMS\Entangle Claude"
+  CreateShortCut "$SMPROGRAMS\Entangle Claude\Entangle Claude (choose).lnk" "$INSTDIR\entangle.exe" "--launch-clode --menu" "$INSTDIR\entangle.exe" 0
+
   ; Add/Remove Programs entry (HKLM or HKCU depending on install mode)
   WriteRegStr SHCTX "${UNINST_KEY}" "DisplayName" "${APPNAME}"
   WriteRegStr SHCTX "${UNINST_KEY}" "DisplayVersion" "${VERSION}"
@@ -90,6 +100,13 @@ Section "Uninstall"
   Call un.PathScope
   nsExec::ExecToLog 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$PLUGINSDIR\path.ps1" -Action remove -Scope $0 -Dir "$INSTDIR"'
   Pop $1
+
+  ${If} $MultiUser.InstallMode == "AllUsers"
+    SetShellVarContext all
+  ${Else}
+    SetShellVarContext current
+  ${EndIf}
+  RMDir /r "$SMPROGRAMS\Entangle Claude"
 
   Delete "$INSTDIR\entangle.exe"
   Delete "$INSTDIR\uninstall.exe"

@@ -132,6 +132,9 @@ func dispatch(args []string) error {
 		printHelp()
 		return nil
 	}
+	if isLauncherArg(args[0]) {
+		return runLauncher(args)
+	}
 	switch args[0] {
 	case "export":
 		return runExport(args[1:])
@@ -189,7 +192,13 @@ func printHelp() {
 		"  entangle receive <code> [--config-dir DIR] [--map OLD=NEW]... [--yes]\n" +
 		"  entangle receive-file  <code> [--output NAME] [--yes] [--rendezvous URL] [--relay HOST] [--timeout D]\n" +
 		"  entangle update  [--check] [--yes]\n" +
-		"  entangle gui     [bundle] [--port N]\n\n" +
+		"  entangle gui     [bundle] [--port N]\n" +
+		"  entangle --claude-lauch cli|code|desktop --account NICK [-- tool args]\n" +
+		"  entangle --launch-clode [--account NICK] [--send | --export [--out FILE] | --dock [--pin] [--remove] | --menu]\n\n" +
+		"CLAUDE-LAUCH starts Claude (aliases: cli=claude, code=vscode, desktop=app) with its own\n" +
+		"config directory per account, so logins and sessions stay apart. LAUNCH-CLODE lists the\n" +
+		"accounts; with --send or --export it backs one up with its sessions (login excluded); with --dock\n" +
+		"it makes a Dock app (macOS) or Start-menu shortcuts (Windows) per account, to pick Desktop/CLI/VS Code.\n\n" +
 		"SESSIONS, SHARE and SEND cover every coding agent on this machine by default -\n" +
 		"Claude Code, Codex, opencode, Kilo Code and Cline together. Paste an id from the list into SHARE\n" +
 		"or SEND and the right tool is worked out for you; --tool narrows the list when\n" +
