@@ -191,6 +191,7 @@ func TestSeedVSCodeDoesNotOverwrite(t *testing.T) {
 	fakeEnv(t, "linux", nil)
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	src := filepath.Join(home, ".config", "Code", "User")
 	_ = os.MkdirAll(src, 0o700)
 	_ = os.WriteFile(filepath.Join(src, "settings.json"), []byte(`{"a":1}`), 0o600)
