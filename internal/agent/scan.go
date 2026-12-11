@@ -12,6 +12,15 @@ type Inventory struct {
 	Present  []ID
 	Roots    map[ID]Roots
 	Problems []string
+	// Accounts lists every Claude account when more than one exists, so a screen
+	// can offer them as filters or copy targets. Empty on a one-account machine.
+	Accounts []Account
+}
+
+// Account is one Claude account: a nickname and its config directory.
+type Account struct {
+	Nick      string
+	ConfigDir string
 }
 
 // Scan gathers sessions from every coding tool installed on this machine.

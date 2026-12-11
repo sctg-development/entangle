@@ -312,6 +312,29 @@ entangle --launch-claude --menu            # the same choice as a terminal menu
 - **Windows:** the installers add a Start-menu entry, *Entangle Claude (choose)*. `--dock` adds one shortcut per
   account and target under *Entangle Claude* in the Start menu; right-click > Pin to taskbar.
 
+### When a tool is missing
+
+If Claude Code, VS Code or the Claude desktop app is not installed, entangle says so and prints the install
+steps for your system with the current download links, instead of a bare "not found". This holds on the command
+line, in the Dock and Start-menu launchers (shown as an alert), in the cockpit and in the web page, where a missing
+tool is flagged before you click it. `entangle --launch-claude` lists what is missing. Nothing is created for a
+launch that cannot happen.
+
+### Several accounts in the cockpit and the web page
+
+Once a second account exists, `entangle` (cockpit) and `entangle gui` list **every account's Claude sessions
+together**, each tagged with its account.
+
+| | Cockpit | Web page |
+|---|---|---|
+| Show one account, or all | `a` | account chips above the list |
+| Copy a Claude session to another account | `m`, then pick the account | "Copy to account…" on the row |
+| Launch Claude CLI / VS Code / desktop | `l` (`←→` account, `↑↓` tool) | the *Launch Claude* panel |
+
+Copying keeps the original, brings the sub-agent logs along, never replaces a session that is already in the
+destination, and never touches a login. Open the copy with `entangle --claude-launch cli --account NICK -- --resume`.
+In the web page the CLI opens in a new terminal window. With a single account none of this appears, except launching.
+
 A new nickname is created on first launch (after a confirmation), then log in once with `/login`.
 Backups carry the sessions, never the login. Restore with `entangle receive <code> --config-dir DIR`
 or `entangle import <file> --config-dir DIR`. `ENTANGLE_ACCOUNTS_DIR` moves the accounts folder;

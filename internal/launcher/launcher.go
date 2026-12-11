@@ -208,6 +208,8 @@ var (
 	goos     = runtime.GOOS
 	getenv   = os.Getenv
 	statFile = func(p string) bool { fi, err := os.Stat(p); return err == nil && !fi.IsDir() }
+	// pathExists is true for a file or a directory (a macOS .app is a directory).
+	pathExists = func(p string) bool { _, err := os.Stat(p); return err == nil }
 )
 
 // Plan resolves what to run for target against account a. extra is appended to
@@ -221,7 +223,7 @@ func Plan(t Target, a Account, extra []string) (Spec, error) {
 	case CLI:
 		path, err := lookPath("claude")
 		if err != nil {
-			return Spec{}, errors.New("the `claude` command was not found on PATH (install Claude Code first)")
+			return Spec{}, &NotInstalledError{CLI}
 		}
 		return Spec{Path: path, Args: extra, Env: env, Foreground: true}, nil
 
@@ -255,7 +257,8 @@ func findVSCode() (string, error) {
 			return p, nil
 		}
 	}
-	return "", errors.New("the `code` command was not found (in VS Code: Command Palette > \"Shell Command: Install 'code' command in PATH\")")
+	return "", &NotInstalledError{Code}
+
 }
 
 func planDesktop(a Account, extra, env []string) (Spec, error) {
@@ -270,6 +273,9 @@ func planDesktop(a Account, extra, env []string) (Spec, error) {
 	}
 	switch goos {
 	case "darwin":
+		if !macAppInstalled("Claude") {
+			return Spec{}, &NotInstalledError{Desktop}
+		}
 		// -n opens a new instance even when Claude is already running; the
 		// separate user-data-dir is what keeps the two profiles apart.
 		args := []string{"-n", "-a", "Claude"}
@@ -290,7 +296,28 @@ func planDesktop(a Account, extra, env []string) (Spec, error) {
 	if p, err := lookPath("claude-desktop"); err == nil {
 		return Spec{Path: p, Args: append(userData, extra...), Env: env}, nil
 	}
-	return Spec{}, errors.New("the Claude desktop app was not found; set ENTANGLE_CLAUDE_DESKTOP to its executable")
+	return Spec{}, &NotInstalledError{Desktop}
+}
+
+// macAppInstalled looks for <name>.app in the two places macOS installs apps.
+func macAppInstalled(name string) bool {
+	dirs := []string{"/Applications"}
+	if home, err := os.UserHomeDir(); err == nil {
+		dirs = append(dirs, filepath.Join(home, "Applications"))
+	}
+	for _, d := range dirs {
+		if pathExists(filepath.Join(d, name+".app")) {
+			return true
+		}
+	}
+	return false
+}
+
+// Cmd is the ready-to-start command for a Spec, with its environment applied.
+func (s Spec) Cmd() *exec.Cmd {
+	cmd := exec.Command(s.Path, s.Args...)
+	cmd.Env = append(os.Environ(), s.Env...)
+	return cmd
 }
 
 // SeedVSCode copies settings.json and keybindings.json from the regular VS Code

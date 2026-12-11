@@ -123,6 +123,21 @@
   }
   .count { grid-row: 2; color: var(--mist-deep); font-variant-numeric: tabular-nums; }
 
+  /* ---- accounts, copy, launch ------------------------------------------- */
+  .acct { color: var(--star); }
+  .act { grid-column: 1 / -1; display: flex; gap: 10px; align-items: center; }
+  select.cp { width: auto; padding: 4px 8px; font-size: 12px; }
+  .copied { font-size: 12px; color: var(--ok); }
+  .copied.bad { color: var(--bad); }
+  .targets { display: flex; gap: 12px; flex-wrap: wrap; }
+  .target { flex: 1 1 220px; border: 1px solid var(--space-line); border-radius: 8px; padding: 14px; }
+  .target h3 { margin: 0 0 10px; font: 600 14px/1.2 var(--sans); }
+  pre.install {
+    margin: 10px 0 0; white-space: pre-wrap; overflow-wrap: anywhere;
+    font: 12px/1.55 var(--mono); color: var(--on-space-mist);
+  }
+  pre.install a { color: var(--signal); }
+
   /* ---- forms ------------------------------------------------------------ */
   label.field { display: block; }
   label.field > span {
@@ -326,11 +341,28 @@
   <!-- ---- what is already on this machine ---------------------------------
        Reference, not the main event: confirmation that an import landed, and a
        way to find a session's short id to type at a terminal. -->
+  <!-- ---- launch Claude ---------------------------------------------------
+       Same choice as the cockpit's l key and the Dock / Start-menu launchers:
+       one account, then the CLI, VS Code or the desktop app. A tool that is not
+       installed says how to install it instead of failing when clicked. -->
+  <section id="launchPanel">
+    <div class="head">
+      <h2>Launch Claude</h2>
+      <span class="why">each account has its own login and sessions</span>
+      <div class="chips" id="launchAccts"></div>
+    </div>
+    <div class="body">
+      <div class="targets" id="targets"></div>
+      <div class="note hidden" id="launchMsg"></div>
+    </div>
+  </section>
+
   <section id="listPanel">
     <div class="head">
       <h2>Already on this machine</h2>
       <span class="why" id="listCount"></span>
       <div class="chips" id="chips"></div>
+      <div class="chips hidden" id="achips" style="margin-left:0;flex-basis:100%"></div>
     </div>
     <div id="listProblems" class="hidden" style="padding:0 20px 16px"></div>
     <ul class="sessions" id="list"></ul>
@@ -363,6 +395,8 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ESCAPES[c]);
 
 let allSessions = [];
 let filter = '';   // '' means every tool, matching the cockpit's default
+let accounts = []; // Claude accounts; only filled when there are several
+let acctFilter = '';
 
 // Same wording as the cockpit's list, and for the same reason: "2h ago" is what
 // someone scanning for the session they had open before lunch actually reads.
@@ -390,8 +424,37 @@ function renderChips(tools) {
   });
 }
 
+function renderAcctChips() {
+  const el = $('achips');
+  el.classList.toggle('hidden', accounts.length < 2);
+  if (accounts.length < 2) return;
+  const opts = [['', 'all accounts']].concat(accounts.map(a => [a, a]));
+  el.innerHTML = opts.map(([v, label]) =>
+    `<button class="chip" data-acct="${esc(v)}" aria-pressed="${v === acctFilter}">${esc(label)}</button>`
+  ).join('');
+  [...el.querySelectorAll('.chip')].forEach(b => {
+    b.onclick = () => { acctFilter = b.dataset.acct; renderAcctChips(); renderList(); };
+  });
+}
+
+async function copySession(sel) {
+  const to = sel.value;
+  if (!to) return;
+  const out = sel.parentElement.querySelector('.copied');
+  out.textContent = 'Copying…'; out.className = 'copied';
+  try {
+    const r = await fetch('/api/copy', {method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({from: sel.dataset.acct, to, id: sel.dataset.id})});
+    const d = await r.json();
+    if (!r.ok) { out.textContent = d.error; out.className = 'copied bad'; sel.value = ''; return; }
+    out.textContent = d.message;
+    loadSessions(); // the destination account now lists it too
+  } catch (e) { out.textContent = String(e); out.className = 'copied bad'; }
+}
+
 function renderList() {
-  const rows = filter ? allSessions.filter(s => s.tool === filter) : allSessions;
+  let rows = filter ? allSessions.filter(s => s.tool === filter) : allSessions;
+  if (acctFilter) rows = rows.filter(s => s.account === acctFilter);
   $('listCount').textContent =
     rows.length + (rows.length === 1 ? ' session' : ' sessions') +
     (filter ? ' from ' + filter : '');
@@ -414,22 +477,38 @@ function renderList() {
       : '<span class="untitled">untitled session</span>';
     const bits = [];
     if (!filter) bits.push(`<span class="tool">${esc(s.tool)}</span>`);
+    if (s.account) bits.push(`<span class="acct">[${esc(s.account)}]</span>`);
     bits.push(esc(s.shortId));
     if (s.project) bits.push(esc(s.project));
+    // Copying is for Claude sessions, and only when there is another account.
+    let act = '';
+    if (s.account && accounts.length > 1) {
+      const others = accounts.filter(a => a !== s.account);
+      act = `<div class="act"><select class="cp" data-acct="${esc(s.account)}" data-id="${esc(s.id)}"
+          aria-label="Copy this session to another account">
+          <option value="">Copy to account…</option>
+          ${others.map(a => `<option value="${esc(a)}">${esc(a)}</option>`).join('')}
+        </select><span class="copied"></span></div>`;
+    }
     return `<li>
       <div class="title">${title}</div>
       <div class="meta">${bits.join(' · ')}</div>
       <div class="when">${esc(ago(s.modified))}</div>
       <div class="count">${s.messages} msg</div>
+      ${act}
     </li>`;
   }).join('');
+  [...document.querySelectorAll('select.cp')].forEach(sel => { sel.onchange = () => copySession(sel); });
 }
 
 async function loadSessions() {
   try {
     const d = await (await fetch('/api/sessions')).json();
     allSessions = d.sessions || [];
+    accounts = d.accounts || [];
+    if (acctFilter && !accounts.includes(acctFilter)) acctFilter = '';
     renderChips(d.tools || []);
+    renderAcctChips();
     renderList();
     // A tool that failed is reported next to the list rather than swallowed: the
     // sweep deliberately keeps going, so without this the list looks complete
@@ -444,6 +523,47 @@ async function loadSessions() {
     $('listEmpty').classList.remove('hidden');
     $('listEmpty').textContent = 'Could not read the session list.';
   }
+}
+
+/* ---- launch Claude ---------------------------------------------------- */
+
+let launchAcct = '';
+
+async function loadLaunchers() {
+  let d;
+  try { d = await (await fetch('/api/launchers')).json(); } catch (_) { return; }
+  if (!launchAcct || !d.accounts.includes(launchAcct)) launchAcct = d.accounts[0];
+  $('launchAccts').innerHTML = d.accounts.map(a =>
+    `<button class="chip" data-a="${esc(a)}" aria-pressed="${a === launchAcct}">${esc(a)}</button>`).join('');
+  [...$('launchAccts').querySelectorAll('.chip')].forEach(b => {
+    b.onclick = () => { launchAcct = b.dataset.a; loadLaunchers(); };
+  });
+  $('targets').innerHTML = d.targets.map(t => `
+    <div class="target">
+      <h3>${esc(t.label)}</h3>
+      ${t.installed
+        ? `<button data-t="${esc(t.target)}">Launch for ${esc(launchAcct)}</button>`
+        : `<span class="pill bad">not installed</span>
+           <pre class="install">${linkify(esc(t.help))}</pre>`}
+    </div>`).join('');
+  [...$('targets').querySelectorAll('button[data-t]')].forEach(b => { b.onclick = () => launch(b); });
+}
+
+/* Applied after esc(), so only text already made safe is turned into links. */
+const linkify = html => html.replace(/https:\/\/[^\s<)]+/g, u => `<a href="${u}" target="_blank" rel="noopener">${u}</a>`);
+
+async function launch(btn) {
+  const msg = $('launchMsg');
+  btn.disabled = true;
+  msg.classList.remove('hidden', 'err'); msg.textContent = 'Starting…';
+  try {
+    const r = await fetch('/api/launch', {method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({account: launchAcct, target: btn.dataset.t})});
+    const d = await r.json();
+    msg.textContent = r.ok ? d.message : d.error;
+    msg.classList.toggle('err', !r.ok);
+  } catch (e) { msg.textContent = String(e); msg.classList.add('err'); }
+  finally { btn.disabled = false; }
 }
 
 /* ---- the import wizard ----------------------------------------------- */
@@ -580,6 +700,7 @@ $('selall').onchange = e =>
 
 loadEnv();
 loadSessions();
+loadLaunchers();
 </script>
 </body>
 </html>

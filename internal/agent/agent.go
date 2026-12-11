@@ -71,6 +71,12 @@ type Session struct {
 	// Code, the encoded folder name). Empty when a tool does not bucket by path.
 	GroupKey string
 
+	// Account names the Claude account (see internal/launcher) the session
+	// belongs to, and AccountDir is that account's config directory. Both are ""
+	// unless several accounts exist, so a single-account machine is unchanged.
+	Account    string
+	AccountDir string
+
 	Title    string
 	Messages int
 	ModTime  time.Time

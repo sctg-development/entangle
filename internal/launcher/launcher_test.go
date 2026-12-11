@@ -11,9 +11,10 @@ import (
 
 func fakeEnv(t *testing.T, os_ string, found map[string]string) {
 	t.Helper()
-	oldL, oldG, oldE, oldS := lookPath, goos, getenv, statFile
-	t.Cleanup(func() { lookPath, goos, getenv, statFile = oldL, oldG, oldE, oldS })
+	oldL, oldG, oldE, oldS, oldP := lookPath, goos, getenv, statFile, pathExists
+	t.Cleanup(func() { lookPath, goos, getenv, statFile, pathExists = oldL, oldG, oldE, oldS, oldP })
 	goos = os_
+	pathExists = func(string) bool { return false }
 	getenv = func(string) string { return "" }
 	statFile = func(string) bool { return false }
 	lookPath = func(n string) (string, error) {
@@ -133,6 +134,10 @@ func TestPlanDesktopMac(t *testing.T) {
 	fakeEnv(t, "darwin", nil)
 	t.Setenv("ENTANGLE_ACCOUNTS_DIR", t.TempDir())
 	a, _ := Lookup("work")
+	if _, err := Plan(Desktop, a, nil); err == nil {
+		t.Fatal("expected an error when Claude.app is missing")
+	}
+	pathExists = func(p string) bool { return p == "/Applications/Claude.app" }
 	s, err := Plan(Desktop, a, nil)
 	if err != nil {
 		t.Fatal(err)

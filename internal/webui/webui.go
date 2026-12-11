@@ -18,12 +18,15 @@ import (
 	"os/exec"
 	"runtime"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/gowtham-sai-yadav/entangle/internal/agent"
+	"github.com/gowtham-sai-yadav/entangle/internal/agent/claudecode"
 	"github.com/gowtham-sai-yadav/entangle/internal/agentshare"
 	"github.com/gowtham-sai-yadav/entangle/internal/claudedir"
 	"github.com/gowtham-sai-yadav/entangle/internal/importer"
+	"github.com/gowtham-sai-yadav/entangle/internal/launcher"
 	"github.com/gowtham-sai-yadav/entangle/internal/paths"
 )
 
@@ -78,6 +81,9 @@ func Serve(port int, bundle, version string) error {
 	mux.HandleFunc("/api/sessions", sessionsHandler)
 	mux.HandleFunc("/api/plan", planHandler)
 	mux.HandleFunc("/api/import", importHandler)
+	mux.HandleFunc("/api/launchers", launchersHandler)
+	mux.HandleFunc("/api/launch", launchHandler)
+	mux.HandleFunc("/api/copy", copyHandler)
 
 	fmt.Println("entangle GUI is running at", url)
 	fmt.Println("Your browser should open automatically. Press Ctrl+C here to stop.")
@@ -125,6 +131,8 @@ func envHandler(bundle, version string) http.HandlerFunc {
 // whenever a new tool is added.
 type sessionRow struct {
 	Tool     string `json:"tool"`
+	Account  string `json:"account,omitempty"` // Claude account, when there are several
+	ID       string `json:"id"`
 	ShortID  string `json:"shortId"`
 	Title    string `json:"title"`
 	Project  string `json:"project"`
@@ -139,11 +147,13 @@ type sessionRow struct {
 // once while moving laptops. The list is what makes it somewhere you can look at
 // your work, and it is the same sweep the cockpit runs.
 func sessionsHandler(w http.ResponseWriter, r *http.Request) {
-	inv := agent.Scan("")
+	inv := launcher.ScanAll("")
 	rows := make([]sessionRow, 0, len(inv.Sessions))
 	for _, s := range inv.Sessions {
 		rows = append(rows, sessionRow{
 			Tool:     string(s.Provider),
+			Account:  s.Account,
+			ID:       s.ID,
 			ShortID:  s.ShortID,
 			Title:    s.Title,
 			Project:  s.ProjectPath,
@@ -158,11 +168,169 @@ func sessionsHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	// Problems ride along instead of becoming an error: one tool failing must not
 	// blank a list that still has everything else in it.
+	accounts := make([]string, 0, len(inv.Accounts))
+	for _, a := range inv.Accounts {
+		accounts = append(accounts, a.Nick)
+	}
 	writeJSON(w, map[string]any{
 		"sessions": rows,
 		"tools":    tools,
+		"accounts": accounts, // only with several Claude accounts
 		"problems": inv.Problems,
 	})
+}
+
+// requireJSON rejects a state-changing request that is not JSON. A page on
+// another site can POST text/plain to localhost without a preflight, but not
+// application/json, so this keeps a stray tab from launching programs or
+// copying sessions through this server.
+func requireJSON(w http.ResponseWriter, r *http.Request) bool {
+	if r.Method != http.MethodPost || !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
+		writeErr(w, fmt.Errorf("POST application/json required"))
+		return false
+	}
+	return true
+}
+
+// launchersHandler describes the launch screen: the accounts, and for each of
+// CLI, VS Code and the desktop app whether it is installed and, if not, how to
+// install it.
+func launchersHandler(w http.ResponseWriter, r *http.Request) {
+	type target struct {
+		Target    string `json:"target"`
+		Label     string `json:"label"`
+		Installed bool   `json:"installed"`
+		Help      string `json:"help,omitempty"`
+	}
+	var targets []target
+	for _, e := range launcher.Entries {
+		t := target{Target: string(e.Target), Label: e.Label, Installed: true}
+		if err := launcher.Installed(e.Target); err != nil {
+			t.Installed, t.Help = false, err.Error()
+		}
+		targets = append(targets, t)
+	}
+	accounts := []string{launcher.DefaultAccount}
+	if infos, err := launcher.List(); err == nil {
+		accounts = accounts[:0]
+		hasDefault := false
+		for _, i := range infos {
+			accounts = append(accounts, i.Nick)
+			hasDefault = hasDefault || i.Nick == launcher.DefaultAccount
+		}
+		if !hasDefault {
+			accounts = append([]string{launcher.DefaultAccount}, accounts...)
+		}
+	}
+	writeJSON(w, map[string]any{"accounts": accounts, "targets": targets})
+}
+
+type launchReq struct {
+	Account string `json:"account"`
+	Target  string `json:"target"`
+}
+
+// launchHandler starts Claude CLI / VS Code / the desktop app for an account.
+// A browser has no terminal, so the CLI opens in a new terminal window.
+func launchHandler(w http.ResponseWriter, r *http.Request) {
+	if !requireJSON(w, r) {
+		return
+	}
+	var req launchReq
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, err)
+		return
+	}
+	t, err := launcher.ParseTarget(req.Target)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	if err := launcher.Installed(t); err != nil {
+		writeErr(w, err)
+		return
+	}
+	a, err := launcher.Lookup(req.Account)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	if !a.Exists {
+		if err := launcher.Create(a); err != nil {
+			writeErr(w, err)
+			return
+		}
+	}
+	if t == launcher.CLI {
+		if err := launcher.OpenInTerminal([]string{"--claude-launch", "cli", "--account", a.Nick, "--yes"}); err != nil {
+			writeErr(w, err)
+			return
+		}
+		writeJSON(w, map[string]string{"message": "Opened Claude in a new terminal window for " + a.Nick + "."})
+		return
+	}
+	if t == launcher.Code {
+		launcher.SeedVSCode(a)
+	}
+	spec, err := launcher.Plan(t, a, nil)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	cmd := spec.Cmd()
+	if err := cmd.Start(); err != nil {
+		writeErr(w, err)
+		return
+	}
+	go func() { _ = cmd.Wait() }()
+	writeJSON(w, map[string]string{"message": "Started " + launcher.Label(t) + " for " + a.Nick + "."})
+}
+
+type copyReq struct {
+	From string `json:"from"`
+	To   string `json:"to"`
+	ID   string `json:"id"`
+}
+
+// copyHandler copies one Claude session from one account to another. The session
+// is found by rescanning, never by a path from the page, so the browser cannot
+// point it at an arbitrary file.
+func copyHandler(w http.ResponseWriter, r *http.Request) {
+	if !requireJSON(w, r) {
+		return
+	}
+	var req copyReq
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, err)
+		return
+	}
+	inv := launcher.ScanAll("")
+	var dst *agent.Account
+	for i := range inv.Accounts {
+		if inv.Accounts[i].Nick == req.To {
+			dst = &inv.Accounts[i]
+		}
+	}
+	if dst == nil || req.To == req.From {
+		writeErr(w, fmt.Errorf("choose a different, existing account to copy to"))
+		return
+	}
+	for _, s := range inv.Sessions {
+		if s.Provider != agent.ClaudeCode || s.Account != req.From || s.ID != req.ID {
+			continue
+		}
+		cs, ok := claudecode.SessionRef(s)
+		if !ok {
+			break
+		}
+		if _, err := launcher.CopySession(cs, dst.ConfigDir); err != nil {
+			writeErr(w, err)
+			return
+		}
+		writeJSON(w, map[string]string{"message": "Copied to " + dst.Nick + "."})
+		return
+	}
+	writeErr(w, fmt.Errorf("that Claude session was not found in account %q", req.From))
 }
 
 type planReq struct {

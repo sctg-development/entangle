@@ -1,0 +1,319 @@
+package tui
+
+import (
+	"fmt"
+	"strings"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+
+	"github.com/gowtham-sai-yadav/entangle/internal/agent"
+	"github.com/gowtham-sai-yadav/entangle/internal/agent/claudecode"
+	"github.com/gowtham-sai-yadav/entangle/internal/launcher"
+)
+
+// Several Claude accounts.
+//
+// Accounts are the named config directories entangle's launcher creates (see
+// internal/launcher). With only the stock ~/.claude none of this shows. With
+// two or more, every account's sessions are listed together, `a` narrows the
+// list to one, and `m` copies a session from one account to another. `l` opens
+// the launch screen at any time.
+
+// ---- several accounts ------------------------------------------------------
+
+// multiAccount is true when there is more than one Claude account to tell apart.
+func (m model) multiAccount() bool { return len(m.accounts) > 1 }
+
+func (m model) hasAccount(nick string) bool {
+	for _, a := range m.accounts {
+		if a.Nick == nick {
+			return true
+		}
+	}
+	return false
+}
+
+func (m model) accountLabel() string {
+	if m.acctFilter == "" {
+		return "all"
+	}
+	return m.acctFilter
+}
+
+// cycleAccount steps the account filter: all, then each account, then all.
+func (m *model) cycleAccount() {
+	if !m.multiAccount() {
+		return
+	}
+	next := ""
+	if m.acctFilter == "" {
+		next = m.accounts[0].Nick
+	} else {
+		for i, a := range m.accounts {
+			if a.Nick == m.acctFilter && i+1 < len(m.accounts) {
+				next = m.accounts[i+1].Nick
+			}
+		}
+	}
+	m.acctFilter = next
+	m.rebuildList()
+}
+
+// ---- copy a session to another account ------------------------------------
+
+func (m model) enterCopy() model {
+	it, ok := m.selected()
+	if !ok {
+		return m
+	}
+	switch {
+	case !m.multiAccount():
+		return m.toResult("Only one Claude account.",
+			"Copying needs a second account. Create one by launching it:\n  "+launcher.CLICommand("NICKNAME"), false)
+	case it.s.Provider != agent.ClaudeCode:
+		return m.toResult("Only Claude sessions can be copied.",
+			"Select a Claude Code session; "+toolName(it.s.Provider)+" has no accounts.", false)
+	}
+	m.cpSession, m.cpTargets, m.cpCursor = it.s, nil, 0
+	for _, a := range m.accounts {
+		if a.Nick != it.s.Account {
+			m.cpTargets = append(m.cpTargets, a)
+		}
+	}
+	m.mode = modeCopy
+	return m
+}
+
+func (m model) handleCopyKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "up", "k":
+		if m.cpCursor > 0 {
+			m.cpCursor--
+		}
+	case "down", "j":
+		if m.cpCursor < len(m.cpTargets)-1 {
+			m.cpCursor++
+		}
+	case "esc", "q":
+		m.mode = modeList
+	case "enter":
+		to := m.cpTargets[m.cpCursor]
+		m.reload = true // the destination list changed
+		return m, copyToAccount(m.cpSession, to)
+	}
+	return m, nil
+}
+
+// copyToAccount copies one Claude session into another account. It is quick and
+// local, so it runs as a single command and reports through doneMsg.
+func copyToAccount(s agent.Session, to agent.Account) tea.Cmd {
+	return func() tea.Msg {
+		cs, ok := claudecode.SessionRef(s)
+		if !ok {
+			return doneMsg{err: fmt.Errorf("not a Claude Code session")}
+		}
+		if _, err := launcher.CopySession(cs, to.ConfigDir); err != nil {
+			return doneMsg{err: err}
+		}
+		return doneMsg{
+			title: "Copied.",
+			body: fmt.Sprintf("%s\nis now in account %q as well (%s → %s).\n\nOpen it there with:\n  %s -- --resume",
+				orDefault(strings.TrimSpace(s.Title), "(untitled session)"), to.Nick, orDefault(s.Account, "?"), to.Nick,
+				launcher.CLICommand(to.Nick)),
+		}
+	}
+}
+
+func (m model) copyView() string {
+	s := m.cpSession
+	rows := []string{
+		accentStyle.Bold(true).Render("Copy this session to which account?"),
+		"",
+		row("session", fmt.Sprintf("%s  (%s)", orDefault(strings.TrimSpace(s.Title), "(untitled)"), s.ShortID)),
+		row("from", orDefault(s.Account, "?")),
+		row("project", orUnknown(s.ProjectPath)),
+		"",
+	}
+	for i, a := range m.cpTargets {
+		if i == m.cpCursor {
+			rows = append(rows, accentStyle.Bold(true).Render("› "+a.Nick))
+		} else {
+			rows = append(rows, "  "+taglineStyle.Render(a.Nick))
+		}
+	}
+	rows = append(rows, "",
+		mutedStyle.Render("The original stays where it is; the login is never copied."),
+		mutedStyle.Render("A session already in that account is left alone."),
+		"",
+		keyHint("↑↓", "choose")+"    "+keyHint("↵", "copy")+"    "+keyHint("esc", "cancel"))
+	return cardStyle.Render(lipgloss.JoinVertical(lipgloss.Left, rows...))
+}
+
+// ---- launch Claude ----------------------------------------------------------
+
+// launchState is the launch screen: an account (←→) and a target (↑↓).
+type launchState struct {
+	accounts []string
+	acct     int
+	target   int // index into launcher.Entries
+	missing  map[launcher.Target]error
+	note     string
+	noteErr  bool
+}
+
+// launchedMsg reports a GUI app (VS Code, desktop) that was started.
+type launchedMsg struct {
+	label, nick string
+	err         error
+}
+
+// launchDoneMsg arrives when a Claude CLI the screen handed the terminal to exits.
+type launchDoneMsg struct{ err error }
+
+func (m model) enterLaunch() model {
+	ln := launchState{missing: map[launcher.Target]error{}}
+	if infos, err := launcher.List(); err == nil {
+		for _, i := range infos {
+			ln.accounts = append(ln.accounts, i.Nick)
+		}
+	}
+	hasDefault := false
+	for _, n := range ln.accounts {
+		hasDefault = hasDefault || n == launcher.DefaultAccount
+	}
+	if !hasDefault {
+		ln.accounts = append([]string{launcher.DefaultAccount}, ln.accounts...)
+	}
+	for _, e := range launcher.Entries {
+		if err := launcher.Installed(e.Target); err != nil {
+			ln.missing[e.Target] = err
+		}
+	}
+	m.ln = ln
+	m.mode = modeLaunch
+	return m
+}
+
+func (m model) handleLaunchKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "up", "k":
+		if m.ln.target > 0 {
+			m.ln.target--
+		}
+	case "down", "j":
+		if m.ln.target < len(launcher.Entries)-1 {
+			m.ln.target++
+		}
+	case "left", "h":
+		if m.ln.acct > 0 {
+			m.ln.acct--
+		}
+	case "right", "l", "tab":
+		if m.ln.acct < len(m.ln.accounts)-1 {
+			m.ln.acct++
+		}
+	case "esc", "q":
+		m.mode = modeList
+	case "enter":
+		return m.launchSelected()
+	}
+	return m, nil
+}
+
+func (m model) launchSelected() (tea.Model, tea.Cmd) {
+	e := launcher.Entries[m.ln.target]
+	nick := m.ln.accounts[m.ln.acct]
+	m.ln.note, m.ln.noteErr = "", true
+	if _, bad := m.ln.missing[e.Target]; bad {
+		m.ln.note = e.Label + " is not installed. See below how to get it."
+		return m, nil
+	}
+	a, err := launcher.Lookup(nick)
+	if err != nil {
+		m.ln.note = err.Error()
+		return m, nil
+	}
+	if !a.Exists {
+		if err := launcher.Create(a); err != nil {
+			m.ln.note = err.Error()
+			return m, nil
+		}
+	}
+	if e.Target == launcher.Code {
+		launcher.SeedVSCode(a)
+	}
+	spec, err := launcher.Plan(e.Target, a, nil)
+	if err != nil {
+		m.ln.note = firstLine(err.Error())
+		return m, nil
+	}
+	cmd := spec.Cmd()
+	if spec.Foreground {
+		// The CLI needs the terminal: hand it over and come back here on exit.
+		return m, tea.ExecProcess(cmd, func(err error) tea.Msg { return launchDoneMsg{err} })
+	}
+	label := e.Label
+	return m, func() tea.Msg {
+		if err := cmd.Start(); err != nil {
+			return launchedMsg{label: label, nick: nick, err: err}
+		}
+		go func() { _ = cmd.Wait() }() // reap it; a GUI app outlives this call
+		return launchedMsg{label: label, nick: nick}
+	}
+}
+
+func firstLine(s string) string {
+	if i := strings.IndexByte(s, '\n'); i >= 0 {
+		return s[:i]
+	}
+	return s
+}
+
+func (m model) launchView() string {
+	rows := []string{accentStyle.Bold(true).Render("Launch Claude"), ""}
+
+	// Account row: the chosen one is highlighted, the others stay visible so ←→
+	// is obviously a choice.
+	var accts []string
+	for i, n := range m.ln.accounts {
+		if i == m.ln.acct {
+			accts = append(accts, accentStyle.Bold(true).Render("["+n+"]"))
+		} else {
+			accts = append(accts, dimStyle.Render(" "+n+" "))
+		}
+	}
+	rows = append(rows, labelStyle.Render("account")+" "+strings.Join(accts, " "), "")
+
+	for i, e := range launcher.Entries {
+		label := e.Label
+		status := ""
+		if _, bad := m.ln.missing[e.Target]; bad {
+			status = warnStyle.Render("  not installed")
+		}
+		if i == m.ln.target {
+			rows = append(rows, accentStyle.Bold(true).Render("› "+label)+status)
+		} else {
+			rows = append(rows, "  "+taglineStyle.Render(label)+status)
+		}
+	}
+
+	// The install steps for whatever is highlighted and missing, right where the
+	// person is looking, rather than a failure after they press enter.
+	if err, bad := m.ln.missing[launcher.Entries[m.ln.target].Target]; bad {
+		rows = append(rows, "", warnStyle.Render(err.Error()))
+	}
+	if m.ln.note != "" {
+		style := okStyle
+		if m.ln.noteErr {
+			style = errStyle
+		}
+		rows = append(rows, "", style.Render(m.ln.note))
+	}
+	rows = append(rows, "",
+		mutedStyle.Render("Each account has its own login and sessions. The CLI opens here"),
+		mutedStyle.Render("and returns when you exit; VS Code and the app open separately."),
+		"",
+		keyHint("←→", "account")+"    "+keyHint("↑↓", "choose")+"    "+keyHint("↵", "launch")+"    "+keyHint("esc", "back"))
+	return cardStyle.Render(lipgloss.JoinVertical(lipgloss.Left, rows...))
+}

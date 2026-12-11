@@ -41,6 +41,7 @@ import (
 	"github.com/gowtham-sai-yadav/entangle/internal/exporter"
 	"github.com/gowtham-sai-yadav/entangle/internal/handoff"
 	"github.com/gowtham-sai-yadav/entangle/internal/importer"
+	"github.com/gowtham-sai-yadav/entangle/internal/launcher"
 	"github.com/gowtham-sai-yadav/entangle/internal/perplexity"
 	"github.com/gowtham-sai-yadav/entangle/internal/transfer"
 	"github.com/gowtham-sai-yadav/entangle/internal/updater"
@@ -99,6 +100,8 @@ const (
 	modePxTarget              // choosing which tool to import that history into
 	modePxSelect              // choosing which Perplexity conversations to import
 	modePxAssist              // picking an imported conversation to teleport to claude.ai
+	modeCopy                  // choosing the account to copy a Claude session into
+	modeLaunch                // launching Claude CLI / VS Code / desktop for an account
 )
 
 // ---- session list item ----------------------------------------------------
@@ -108,6 +111,9 @@ type sessionItem struct {
 	// showTool is set when more than one coding tool was found, so someone using
 	// only Claude Code sees exactly the row they saw before.
 	showTool bool
+	// showAcct is set when several Claude accounts exist, so each Claude row says
+	// whose session it is.
+	showAcct bool
 }
 
 func (i sessionItem) Title() string {
@@ -127,6 +133,9 @@ func (i sessionItem) Description() string {
 	}
 	line := fmt.Sprintf("%s · %d msgs · %s · %s",
 		i.s.ShortID, i.s.Messages, humanAgo(i.s.ModTime), proj)
+	if i.showAcct && i.s.Account != "" {
+		line = "[" + i.s.Account + "]  " + line
+	}
 	if i.showTool {
 		line = string(i.s.Provider) + "  " + line
 	}
@@ -135,7 +144,7 @@ func (i sessionItem) Description() string {
 
 func (i sessionItem) FilterValue() string {
 	// The tool name is searchable, so "/codex" narrows the list to one tool.
-	return i.s.Title + " " + i.s.ID + " " + i.s.ProjectPath + " " + string(i.s.Provider)
+	return i.s.Title + " " + i.s.ID + " " + i.s.ProjectPath + " " + string(i.s.Provider) + " " + i.s.Account
 }
 
 // ---- model ----------------------------------------------------------------
@@ -167,6 +176,19 @@ type model struct {
 	allSessions []agent.Session
 	present     []agent.ID
 	filter      agent.ID // "" means every tool
+
+	// accounts is every Claude account when there is more than one (else empty);
+	// acctFilter narrows the list to one of them, "" meaning all.
+	accounts   []agent.Account
+	acctFilter string
+
+	// copy-to-another-account flow
+	cpSession agent.Session
+	cpTargets []agent.Account
+	cpCursor  int
+
+	// launch screen
+	ln launchState
 
 	banner   string // pre-rendered ascii wordmark
 	bannerOK bool   // banner fits the current width
@@ -227,6 +249,7 @@ type sessionsMsg struct {
 	present  []agent.ID
 	roots    map[agent.ID]agent.Roots
 	problems []string
+	accounts []agent.Account
 	err      error
 }
 type preppedMsg struct {
@@ -353,8 +376,9 @@ func (m model) Init() tea.Cmd {
 // in a browser, and two copies of that loop would drift apart.
 func loadSessions(configDir string) tea.Cmd {
 	return func() tea.Msg {
-		inv := agent.Scan(configDir)
+		inv := launcher.ScanAll(configDir)
 		return sessionsMsg{
+			accounts: inv.Accounts,
 			sessions: inv.Sessions,
 			present:  inv.Present,
 			roots:    inv.Roots,
@@ -369,6 +393,9 @@ func loadSessions(configDir string) tea.Cmd {
 func prepareShare(m model, s agent.Session) tea.Cmd {
 	withContext := m.withContext
 	configDir, version := m.configDir, m.version
+	if s.AccountDir != "" {
+		configDir = s.AccountDir // a session of another Claude account
+	}
 	roots := m.roots[s.Provider]
 
 	return func() tea.Msg {
@@ -792,7 +819,10 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.loadErr = msg.err
 			return m, nil
 		}
-		m.roots, m.present, m.allSessions = msg.roots, msg.present, msg.sessions
+		m.roots, m.present, m.allSessions, m.accounts = msg.roots, msg.present, msg.sessions, msg.accounts
+		if m.acctFilter != "" && !m.hasAccount(m.acctFilter) {
+			m.acctFilter = ""
+		}
 		m.rebuildList()
 		if len(msg.problems) > 0 {
 			// Say which tool could not be read rather than quietly showing a short
@@ -828,6 +858,20 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.pxNote = ""
 		if len(m.pxQueue) > 0 {
 			return m.nextTeleport()
+		}
+		return m, nil
+
+	case launchedMsg:
+		m.ln.note, m.ln.noteErr = fmt.Sprintf("Started %s for %s.", msg.label, msg.nick), false
+		if msg.err != nil {
+			m.ln.note, m.ln.noteErr = fmt.Sprintf("Could not start %s: %v", msg.label, msg.err), true
+		}
+		return m, nil
+
+	case launchDoneMsg:
+		m.ln.note, m.ln.noteErr = "Claude exited.", false
+		if msg.err != nil {
+			m.ln.note, m.ln.noteErr = "Claude exited with an error: "+msg.err.Error(), true
 		}
 		return m, nil
 
@@ -935,6 +979,14 @@ func (m model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		case "c":
 			m.withContext = !m.withContext
 			return m, nil
+		case "l":
+			return m.enterLaunch(), nil
+		case "a":
+			m.cycleAccount()
+			m.layout()
+			return m, nil
+		case "m":
+			return m.enterCopy(), nil
 		case "t":
 			m.cycleTool()
 			m.layout() // the header line may have grown or shrunk
@@ -990,6 +1042,12 @@ func (m model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	case modePxAssist:
 		return m.handleAssistKey(msg)
+
+	case modeCopy:
+		return m.handleCopyKey(msg)
+
+	case modeLaunch:
+		return m.handleLaunchKey(msg)
 
 	case modePxSelect:
 		return m.handleSelectKey(msg)
@@ -1126,7 +1184,10 @@ func (m *model) rebuildList() {
 		// Naming the tool is only useful when the row could have come from more than
 		// one: filtered to a single tool, the header already says which, and someone
 		// who only has Claude Code sees exactly the row they always saw.
-		items = append(items, sessionItem{s: s, showTool: len(m.present) > 1 && m.filter == ""})
+		if m.acctFilter != "" && s.Account != m.acctFilter {
+			continue
+		}
+		items = append(items, sessionItem{s: s, showTool: len(m.present) > 1 && m.filter == "", showAcct: m.multiAccount()})
 	}
 	m.list.SetItems(items)
 	// Rows changed height and count, so an old cursor position can land past the
@@ -1255,6 +1316,10 @@ func (m model) View() string {
 		return m.centered(m.selectView())
 	case modePxAssist:
 		return m.centered(m.assistView())
+	case modeCopy:
+		return m.centered(m.copyView())
+	case modeLaunch:
+		return m.centered(m.launchView())
 	case modeBusy:
 		return m.centered(m.busyView())
 	case modeUpdate:
@@ -1319,6 +1384,19 @@ func (m model) helpView() string {
 		row("", "pick which conversations (space, a = all, n = none)"),
 		row("", "g on the target screen: then pick some to move to claude.ai"),
 		"",
+		head("Claude accounts"),
+		row("l", "launch Claude CLI, VS Code or the desktop app"),
+		row("", "for any account (←→ picks the account)"),
+	)
+	if m.multiAccount() {
+		rows = append(rows,
+			row("", "every account's sessions are listed together"),
+			row("a", "show one account at a time, or all (now: "+m.accountLabel()+")"),
+			row("m", "copy the selected Claude session to another account"),
+		)
+	}
+	rows = append(rows,
+		"",
 		head("Other"),
 		row("c", "context: include project memory in a share ("+ctx+" now)"),
 		row("u", "update: install a newer entangle in place"),
@@ -1351,6 +1429,9 @@ func (m model) headerView() string {
 	if len(m.present) > 1 {
 		b.WriteString(mutedStyle.Render(" · showing ") + accentStyle.Render(m.filterLabel()))
 	}
+	if m.multiAccount() {
+		b.WriteString(mutedStyle.Render(" · accounts ") + accentStyle.Render(m.accountLabel()))
+	}
 	// Someone who only ever types `entangle` lives in here, so this is the only
 	// place they would ever learn a new version exists. It says which command to
 	// run because the right one differs by how they installed it.
@@ -1382,10 +1463,17 @@ func (m model) footerView() string {
 		hints = append(hints, keyHint("t", "tool: "+m.filterLabel()))
 	}
 	hints = append(hints,
-		keyHint("?", "help"), keyHint("↑↓", "move"), keyHint("q", "quit"))
+		keyHint("l", "launch"), keyHint("?", "help"), keyHint("↑↓", "move"), keyHint("q", "quit"))
 	line2 := strings.Join(hints, dimStyle.Render("   "))
 	rule := mutedStyle.Render(strings.Repeat("─", max(1, min(m.width, 80))))
-	return rule + "\n" + line1 + "\n" + line2
+	out := rule + "\n" + line1 + "\n" + line2
+	// Only with several Claude accounts: nothing to filter or copy between otherwise.
+	if m.multiAccount() {
+		out += "\n" + strings.Join([]string{
+			keyHint("a", "account: "+m.accountLabel()), keyHint("m", "copy session to another account"),
+		}, dimStyle.Render("   "))
+	}
+	return out
 }
 
 func keyHint(k, label string) string {

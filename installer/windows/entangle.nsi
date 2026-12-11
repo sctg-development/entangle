@@ -82,7 +82,7 @@ Section "Install"
     SetShellVarContext current
   ${EndIf}
   CreateDirectory "$SMPROGRAMS\Entangle Claude"
-  CreateShortCut "$SMPROGRAMS\Entangle Claude\Entangle Claude (choose).lnk" "$INSTDIR\entangle.exe" "--launch-claude --menu" "$INSTDIR\entangle.exe" 0
+  CreateShortCut "$SMPROGRAMS\Entangle Claude\Entangle Claude (choose).lnk" "$INSTDIR\entangle.exe" "--launch-claude --menu --alert" "$INSTDIR\entangle.exe" 0
 
   ; Add/Remove Programs entry (HKLM or HKCU depending on install mode)
   WriteRegStr SHCTX "${UNINST_KEY}" "DisplayName" "${APPNAME}"

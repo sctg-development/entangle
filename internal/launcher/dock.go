@@ -136,14 +136,14 @@ func installWindowsShortcuts(dir, bin string, accounts []string) ([]string, erro
 		fmt.Fprintf(&ps, "$s=$w.CreateShortcut(%s);$s.TargetPath=%s;$s.Arguments=%s;$s.IconLocation=%s;$s.WindowStyle=%d;$s.Save();",
 			psQuote(p), psQuote(bin), psQuote(args), psQuote(bin+",0"), style)
 	}
-	add("Entangle Claude (choose).lnk", "--launch-claude --menu", 1)
+	add("Entangle Claude (choose).lnk", "--launch-claude --menu --alert", 1)
 	for _, a := range accounts {
 		for _, e := range Entries {
 			style := 7 // minimized: GUI targets should not leave a console in the way
 			if e.Target == CLI {
 				style = 1
 			}
-			add(a+" - "+e.Label+".lnk", fmt.Sprintf("--claude-launch %s --account %s --yes", e.Target, a), style)
+			add(a+" - "+e.Label+".lnk", fmt.Sprintf("--claude-launch %s --account %s --yes --alert", e.Target, a), style)
 		}
 	}
 	out, err := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", ps.String()).CombinedOutput()

@@ -46,6 +46,26 @@ func isLauncherArg(a string) bool {
 //	entangle --launch-claude --account NICK --send    send a backup to another computer
 //	entangle --launch-claude --account NICK --export  write a backup tarball
 func runLauncher(args []string) error {
+	// --alert is for the Start-menu shortcuts, which have no console to read an
+	// error in: it shows a failure in a dialog. Stripped here so it is never
+	// mistaken for an argument of the launched tool.
+	alert := false
+	rest := args[:0:0]
+	for _, a := range args {
+		if a == "--alert" {
+			alert = true
+			continue
+		}
+		rest = append(rest, a)
+	}
+	err := runLauncherArgs(rest)
+	if err != nil && alert {
+		launcher.ShowError("Entangle - Claude launcher", err.Error())
+	}
+	return err
+}
+
+func runLauncherArgs(args []string) error {
 	// Everything after a bare "--" belongs to the launched tool, untouched.
 	var passthrough []string
 	for i, a := range args {
@@ -177,12 +197,34 @@ func listAccounts(only string) error {
 	if only != "" && shown == 0 {
 		return fmt.Errorf("no account named %q", only)
 	}
+	printMissingTools()
 	return nil
+}
+
+// printMissingTools tells the user which launch targets are not installed and
+// where to get them. It prints nothing when everything is there.
+func printMissingTools() {
+	var lines []string
+	for _, e := range launcher.Entries {
+		if launcher.Installed(e.Target) != nil {
+			lines = append(lines, fmt.Sprintf("  %-15s not installed - %s", e.Label, launcher.InstallHint(e.Target)))
+		}
+	}
+	if len(lines) > 0 {
+		fmt.Println("\nNot installed on this computer:")
+		fmt.Println(strings.Join(lines, "\n"))
+		fmt.Println("(launch one for the full instructions)")
+	}
 }
 
 func launchAccount(targetName, nick string, extra []string, yes bool) error {
 	t, err := launcher.ParseTarget(targetName)
 	if err != nil {
+		return err
+	}
+	// Before anything is created: a missing tool should not leave an empty
+	// account behind.
+	if err := launcher.Installed(t); err != nil {
 		return err
 	}
 	if nick == "" {
@@ -391,7 +433,11 @@ func runMenu() error {
 	}
 	fmt.Println("Launch:")
 	for i, e := range launcher.Entries {
-		fmt.Printf("  %d) %s\n", i+1, e.Label)
+		note := ""
+		if launcher.Installed(e.Target) != nil {
+			note = " (not installed)"
+		}
+		fmt.Printf("  %d) %s%s\n", i+1, e.Label, note)
 	}
 	ti := ask(len(launcher.Entries))
 	if ti < 0 {

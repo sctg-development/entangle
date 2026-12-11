@@ -40,7 +40,7 @@
     <DirectoryRef Id="ClaudeMenuFolder">
       <Component Id="ClaudeMenuShortcut" Guid="5D2E7A94-3B18-4C6F-A0E1-7F4B9C2D8E36">
         <Shortcut Id="ClaudeMenuLnk" Name="Entangle Claude (choose)"
-                  Target="[APPLICATIONFOLDER]entangle.exe" Arguments="--launch-claude --menu"
+                  Target="[APPLICATIONFOLDER]entangle.exe" Arguments="--launch-claude --menu --alert"
                   WorkingDirectory="APPLICATIONFOLDER" />
         <RemoveFolder Id="RemoveClaudeMenuFolder" On="uninstall" />
         <RegistryValue Root="HKCU" Key="Software\entangle" Name="ClaudeMenu" Type="integer" Value="1" KeyPath="yes" />
