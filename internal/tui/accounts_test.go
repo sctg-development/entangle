@@ -188,7 +188,10 @@ func enter(t *testing.T, m model) model {
 // and d deletes it only once its exact name is typed.
 func TestLaunchScreenAddRenameDelete(t *testing.T) {
 	t.Setenv("ENTANGLE_ACCOUNTS_DIR", t.TempDir())
-	t.Setenv("HOME", t.TempDir())
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home) // os.UserHomeDir reads this on Windows
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
 	m := newModel("", transfer.Config{}, "0.6.0", "")
 	m = m.enterLaunch()
 

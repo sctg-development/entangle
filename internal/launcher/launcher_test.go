@@ -137,7 +137,8 @@ func TestPlanDesktopMac(t *testing.T) {
 	if _, err := Plan(Desktop, a, nil); err == nil {
 		t.Fatal("expected an error when Claude.app is missing")
 	}
-	pathExists = func(p string) bool { return p == "/Applications/Claude.app" }
+	// ToSlash: filepath.Join yields backslashes when the tests run on Windows.
+	pathExists = func(p string) bool { return filepath.ToSlash(p) == "/Applications/Claude.app" }
 	s, err := Plan(Desktop, a, nil)
 	if err != nil {
 		t.Fatal(err)
