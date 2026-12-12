@@ -117,7 +117,7 @@ func TestRenameDefaultSetsAlias(t *testing.T) {
 	if _, err := Delete("perso"); err == nil {
 		t.Error("deleting the default through its alias must fail")
 	}
-	if DisplayName(DefaultAccount) != "default (perso)" {
+	if DisplayName(DefaultAccount) != "perso (default)" {
 		t.Errorf("display = %q", DisplayName(DefaultAccount))
 	}
 	if _, err := Rename(DefaultAccount, DefaultAccount); err != nil || Alias(DefaultAccount) != "" {
@@ -140,5 +140,42 @@ func TestSetAliasKeepsOtherKeys(t *testing.T) {
 	data, _ := os.ReadFile(p)
 	if !strings.Contains(string(data), `"future"`) || Alias("w") != "boss" {
 		t.Errorf("file = %s", data)
+	}
+}
+
+// A shell started for a named account inherits its CLAUDE_CONFIG_DIR. entangle
+// run from there must still treat "default" as ~/.claude, list only its
+// sessions under it, and read its alias from ~/.claude/.entangle.json.
+func TestDefaultIsStillHomeClaudeWhenEnvPointsAtANamedAccount(t *testing.T) {
+	home := isolate(t)
+	work, _ := CreateEmpty("work")
+	writeSession(t, work.ConfigDir, "-w", "w1", "/w", "in work")
+	writeSession(t, filepath.Join(home, ".claude"), "-d", "d1", "/d", "in default")
+	if err := SetAlias(DefaultAccount, "perso"); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CLAUDE_CONFIG_DIR", work.ConfigDir)
+
+	d, err := Lookup(DefaultAccount)
+	if err != nil || d.ConfigDir != filepath.Join(home, ".claude") {
+		t.Fatalf("default = %+v, %v", d, err)
+	}
+	if got := DisplayName(DefaultAccount); got != "perso (default)" {
+		t.Errorf("display = %q", got)
+	}
+	byAccount := map[string]string{}
+	for _, s := range ScanAll("").Sessions {
+		byAccount[s.ID] = s.Account
+	}
+	if byAccount["d1"] != DefaultAccount || byAccount["w1"] != "work" {
+		t.Errorf("sessions are tagged %v", byAccount)
+	}
+	spec, err := Plan(CLI, d, nil)
+	if err == nil {
+		for _, kv := range spec.Cmd().Env {
+			if strings.HasPrefix(kv, "CLAUDE_CONFIG_DIR=") {
+				t.Errorf("default launch inherits %s", kv)
+			}
+		}
 	}
 }

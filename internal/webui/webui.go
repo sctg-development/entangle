@@ -176,6 +176,7 @@ func sessionsHandler(w http.ResponseWriter, r *http.Request) {
 		accounts = append(accounts, a.Nick)
 	}
 	writeJSON(w, map[string]any{
+		"labels":   accountLabels(accounts),
 		"sessions": rows,
 		"tools":    tools,
 		"accounts": accounts, // only with several Claude accounts
@@ -225,13 +226,17 @@ func launchersHandler(w http.ResponseWriter, r *http.Request) {
 			accounts = append([]string{launcher.DefaultAccount}, accounts...)
 		}
 	}
-	aliases := map[string]string{}
-	for _, a := range accounts {
-		if al := launcher.Alias(a); al != "" {
-			aliases[a] = al
-		}
+	writeJSON(w, map[string]any{"accounts": accounts, "targets": targets, "labels": accountLabels(accounts)})
+}
+
+// accountLabels maps each account name to how people see it ("alias (name)"
+// when it has an alias). The name stays the identifier in every request.
+func accountLabels(nicks []string) map[string]string {
+	labels := make(map[string]string, len(nicks))
+	for _, n := range nicks {
+		labels[n] = launcher.DisplayName(n)
 	}
-	writeJSON(w, map[string]any{"accounts": accounts, "targets": targets, "aliases": aliases})
+	return labels
 }
 
 type launchReq struct {

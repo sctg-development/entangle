@@ -17,7 +17,15 @@ import (
 // An explicit config directory (--config-dir) is a statement of intent about one
 // directory, so it disables the merge.
 func ScanAll(claudeConfigDir string) agent.Inventory {
-	inv := agent.Scan(claudeConfigDir)
+	scanDir := claudeConfigDir
+	if scanDir == "" && envRedirected() {
+		// CLAUDE_CONFIG_DIR names a named account, which is listed below on its
+		// own: the default account is still ~/.claude.
+		if p, err := defaultPaths(); err == nil {
+			scanDir = p.ConfigDir
+		}
+	}
+	inv := agent.Scan(scanDir)
 	if claudeConfigDir != "" {
 		return inv
 	}

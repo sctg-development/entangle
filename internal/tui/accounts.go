@@ -38,7 +38,7 @@ func (m model) accountLabel() string {
 	if m.acctFilter == "" {
 		return "all"
 	}
-	return m.acctFilter
+	return launcher.DisplayName(m.acctFilter)
 }
 
 // cycleAccount steps the account filter: all, then each account, then all.
@@ -131,15 +131,15 @@ func (m model) copyView() string {
 		accentStyle.Bold(true).Render("Copy this session to which account?"),
 		"",
 		row("session", fmt.Sprintf("%s  (%s)", orDefault(strings.TrimSpace(s.Title), "(untitled)"), s.ShortID)),
-		row("from", orDefault(s.Account, "?")),
+		row("from", launcher.DisplayName(orDefault(s.Account, "?"))),
 		row("project", orUnknown(s.ProjectPath)),
 		"",
 	}
 	for i, a := range m.cpTargets {
 		if i == m.cpCursor {
-			rows = append(rows, accentStyle.Bold(true).Render("› "+a.Nick))
+			rows = append(rows, accentStyle.Bold(true).Render("› "+launcher.DisplayName(a.Nick)))
 		} else {
-			rows = append(rows, "  "+taglineStyle.Render(a.Nick))
+			rows = append(rows, "  "+taglineStyle.Render(launcher.DisplayName(a.Nick)))
 		}
 	}
 	rows = append(rows, "",

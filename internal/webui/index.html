@@ -401,6 +401,8 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ESCAPES[c]);
 let allSessions = [];
 let filter = '';   // '' means every tool, matching the cockpit's default
 let accounts = []; // Claude accounts; only filled when there are several
+let labels = {};   // account name -> display name ("alias (name)")
+const lab = a => labels[a] || a;
 let acctFilter = '';
 
 // Same wording as the cockpit's list, and for the same reason: "2h ago" is what
@@ -433,7 +435,7 @@ function renderAcctChips() {
   const el = $('achips');
   el.classList.toggle('hidden', accounts.length < 2);
   if (accounts.length < 2) return;
-  const opts = [['', 'all accounts']].concat(accounts.map(a => [a, a]));
+  const opts = [['', 'all accounts']].concat(accounts.map(a => [a, lab(a)]));
   el.innerHTML = opts.map(([v, label]) =>
     `<button class="chip" data-acct="${esc(v)}" aria-pressed="${v === acctFilter}">${esc(label)}</button>`
   ).join('');
@@ -482,7 +484,7 @@ function renderList() {
       : '<span class="untitled">untitled session</span>';
     const bits = [];
     if (!filter) bits.push(`<span class="tool">${esc(s.tool)}</span>`);
-    if (s.account) bits.push(`<span class="acct">[${esc(s.account)}]</span>`);
+    if (s.account) bits.push(`<span class="acct">[${esc(lab(s.account))}]</span>`);
     bits.push(esc(s.shortId));
     if (s.project) bits.push(esc(s.project));
     // Copying is for Claude sessions, and only when there is another account.
@@ -492,7 +494,7 @@ function renderList() {
       act = `<div class="act"><select class="cp" data-acct="${esc(s.account)}" data-id="${esc(s.id)}"
           aria-label="Copy this session to another account">
           <option value="">Copy to account…</option>
-          ${others.map(a => `<option value="${esc(a)}">${esc(a)}</option>`).join('')}
+          ${others.map(a => `<option value="${esc(a)}">${esc(lab(a))}</option>`).join('')}
         </select><span class="copied"></span></div>`;
     }
     return `<li>
@@ -511,6 +513,7 @@ async function loadSessions() {
     const d = await (await fetch('/api/sessions')).json();
     allSessions = d.sessions || [];
     accounts = d.accounts || [];
+    labels = Object.assign(labels, d.labels || {});
     if (acctFilter && !accounts.includes(acctFilter)) acctFilter = '';
     renderChips(d.tools || []);
     renderAcctChips();
@@ -537,9 +540,10 @@ let launchAcct = '';
 async function loadLaunchers() {
   let d;
   try { d = await (await fetch('/api/launchers')).json(); } catch (_) { return; }
+  labels = Object.assign(labels, d.labels || {});
   if (!launchAcct || !d.accounts.includes(launchAcct)) launchAcct = d.accounts[0];
   $('launchAccts').innerHTML = d.accounts.map(a =>
-    `<button class="chip" data-a="${esc(a)}" aria-pressed="${a === launchAcct}">${esc(a)}${d.aliases && d.aliases[a] ? ' (' + esc(d.aliases[a]) + ')' : ''}</button>`).join('');
+    `<button class="chip" data-a="${esc(a)}" aria-pressed="${a === launchAcct}">${esc(lab(a))}</button>`).join('');
   [...$('launchAccts').querySelectorAll('.chip')].forEach(b => {
     b.onclick = () => { launchAcct = b.dataset.a; loadLaunchers(); };
   });
@@ -547,7 +551,7 @@ async function loadLaunchers() {
     <div class="target">
       <h3>${esc(t.label)}</h3>
       ${t.installed
-        ? `<button data-t="${esc(t.target)}">Launch for ${esc(launchAcct)}</button>`
+        ? `<button data-t="${esc(t.target)}">Launch for ${esc(lab(launchAcct))}</button>`
         : `<span class="pill bad">not installed</span>
            <pre class="install">${linkify(esc(t.help))}</pre>`}
     </div>`).join('');

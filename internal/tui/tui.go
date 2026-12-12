@@ -116,6 +116,8 @@ type sessionItem struct {
 	// showAcct is set when several Claude accounts exist, so each Claude row says
 	// whose session it is.
 	showAcct bool
+	// acctLabel is the account as people see it ("alias (name)").
+	acctLabel string
 }
 
 func (i sessionItem) Title() string {
@@ -136,7 +138,7 @@ func (i sessionItem) Description() string {
 	line := fmt.Sprintf("%s · %d msgs · %s · %s",
 		i.s.ShortID, i.s.Messages, humanAgo(i.s.ModTime), proj)
 	if i.showAcct && i.s.Account != "" {
-		line = "[" + i.s.Account + "]  " + line
+		line = "[" + orDefault(i.acctLabel, i.s.Account) + "]  " + line
 	}
 	if i.showTool {
 		line = string(i.s.Provider) + "  " + line
@@ -1182,6 +1184,7 @@ func (m model) selected() (sessionItem, bool) {
 // screen.
 func (m *model) rebuildList() {
 	items := make([]list.Item, 0, len(m.allSessions))
+	labels := map[string]string{} // account name -> "alias (name)", read once per rebuild
 	for _, s := range m.allSessions {
 		if m.filter != "" && s.Provider != m.filter {
 			continue
@@ -1192,7 +1195,10 @@ func (m *model) rebuildList() {
 		if m.acctFilter != "" && s.Account != m.acctFilter {
 			continue
 		}
-		items = append(items, sessionItem{s: s, showTool: len(m.present) > 1 && m.filter == "", showAcct: m.multiAccount()})
+		if _, ok := labels[s.Account]; !ok && s.Account != "" {
+			labels[s.Account] = launcher.DisplayName(s.Account)
+		}
+		items = append(items, sessionItem{s: s, showTool: len(m.present) > 1 && m.filter == "", showAcct: m.multiAccount(), acctLabel: labels[s.Account]})
 	}
 	m.list.SetItems(items)
 	// Rows changed height and count, so an old cursor position can land past the

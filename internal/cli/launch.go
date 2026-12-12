@@ -329,8 +329,7 @@ func launchAccount(targetName, nick string, extra []string, yes bool) error {
 	if err != nil {
 		return err
 	}
-	cmd := exec.Command(spec.Path, spec.Args...)
-	cmd.Env = append(os.Environ(), spec.Env...)
+	cmd := spec.Cmd()
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 
 	if !spec.Foreground {

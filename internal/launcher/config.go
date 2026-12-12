@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-
-	"github.com/gowtham-sai-yadav/entangle/internal/claudedir"
 )
 
 // Per-account entangle configuration.
@@ -101,10 +99,11 @@ func SetAlias(nick, alias string) error {
 	return os.WriteFile(path, append(data, '\n'), 0o600)
 }
 
-// DisplayName is how an account is shown to people: "nick" or "nick (alias)".
+// DisplayName is how an account is shown to people: "nick", or "alias (nick)"
+// when it has an alias, so the name people chose comes first.
 func DisplayName(nick string) string {
 	if a := Alias(nick); a != "" {
-		return fmt.Sprintf("%s (%s)", nick, a)
+		return fmt.Sprintf("%s (%s)", a, nick)
 	}
 	return nick
 }
@@ -117,7 +116,7 @@ func aliasOwner(name string) bool {
 
 // claudeDefaultDir is the default account's config directory.
 func claudeDefaultDir() (string, error) {
-	p, err := claudedir.Locate("")
+	p, err := defaultPaths()
 	if err != nil {
 		return "", err
 	}

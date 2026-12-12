@@ -66,7 +66,7 @@ type Account struct {
 // Lookup resolves nick to its directories without touching the disk.
 func Lookup(nick string) (Account, error) {
 	if nick == DefaultAccount {
-		p, err := claudedir.Locate("")
+		p, err := defaultPaths()
 		if err != nil {
 			return Account{}, err
 		}
@@ -93,6 +93,37 @@ func Lookup(nick string) (Account, error) {
 	}
 	a.Exists = dirExists(a.ConfigDir)
 	return a, nil
+}
+
+// envRedirected is true when CLAUDE_CONFIG_DIR points into one of the named
+// accounts. That happens whenever entangle is started from a shell that Claude
+// (or VS Code) was launched for that account: the variable is inherited, but it
+// says "this account", not "the default one". Without this check the default
+// account would silently become that account (its sessions listed as "default",
+// copying "default" to it failing as copying onto itself).
+func envRedirected() bool {
+	v := os.Getenv("CLAUDE_CONFIG_DIR")
+	root, err := Root()
+	if v == "" || err != nil {
+		return false
+	}
+	rel, err := filepath.Rel(filepath.Clean(root), filepath.Clean(v))
+	return err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+// defaultPaths locates the default account: the regular ~/.claude, or whatever
+// CLAUDE_CONFIG_DIR names when that is the user's own choice of "default" (a
+// custom directory outside the accounts folder).
+func defaultPaths() (claudedir.Paths, error) {
+	if !envRedirected() {
+		return claudedir.Locate("")
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return claudedir.Paths{}, err
+	}
+	cfg := filepath.Join(home, ".claude")
+	return claudedir.Paths{Home: home, ConfigDir: cfg, JSONPath: filepath.Join(home, ".claude.json"), ProjectsDir: filepath.Join(cfg, "projects")}, nil
 }
 
 func mustRoot() string { r, _ := Root(); return r }
@@ -154,7 +185,7 @@ func inspect(a Account) Info {
 	p, err := claudedir.Locate(a.ConfigDir)
 	if a.Nick == DefaultAccount {
 		// The default account keeps ~/.claude.json beside ~/.claude, not inside it.
-		p, err = claudedir.Locate("")
+		p, err = defaultPaths()
 	}
 	if err != nil {
 		return info
@@ -205,6 +236,8 @@ type Spec struct {
 	Path string
 	Args []string
 	Env  []string // KEY=VALUE entries added to the inherited environment
+	// Unset lists inherited variables to remove before Env is applied.
+	Unset []string
 	// Foreground is true when the process owns the terminal (the CLI) and must
 	// be waited on; GUI launchers return as soon as the app is up.
 	Foreground bool
@@ -224,9 +257,20 @@ var (
 // the tool's own arguments (a folder for VS Code, `--resume` for the CLI...).
 func Plan(t Target, a Account, extra []string) (Spec, error) {
 	env := []string{}
+	var unset []string
 	if a.Nick != DefaultAccount {
 		env = append(env, "CLAUDE_CONFIG_DIR="+a.ConfigDir)
+	} else if envRedirected() {
+		// Launching "default" from a shell that belongs to another account must
+		// not inherit that account's directory.
+		unset = []string{"CLAUDE_CONFIG_DIR"}
 	}
+	spec, err := plan(t, a, extra, env)
+	spec.Unset = unset
+	return spec, err
+}
+
+func plan(t Target, a Account, extra, env []string) (Spec, error) {
 	switch t {
 	case CLI:
 		path, err := lookPath("claude")
@@ -324,7 +368,18 @@ func macAppInstalled(name string) bool {
 // Cmd is the ready-to-start command for a Spec, with its environment applied.
 func (s Spec) Cmd() *exec.Cmd {
 	cmd := exec.Command(s.Path, s.Args...)
-	cmd.Env = append(os.Environ(), s.Env...)
+	for _, kv := range os.Environ() {
+		drop := false
+		for _, k := range s.Unset {
+			if strings.HasPrefix(kv, k+"=") {
+				drop = true
+			}
+		}
+		if !drop {
+			cmd.Env = append(cmd.Env, kv)
+		}
+	}
+	cmd.Env = append(cmd.Env, s.Env...)
 	return cmd
 }
 
