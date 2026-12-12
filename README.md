@@ -296,6 +296,32 @@ entangle --launch-claude --account work --send      # send its history to anothe
 entangle --launch-claude --account work --export    # or write it to a tarball (--out FILE)
 ```
 
+### Rename, add or delete an account
+
+| | Command line | Cockpit (`l`, then…) | Web page (*Launch Claude* panel) |
+|---|---|---|---|
+| Rename | `--account OLD --rename NEW` | `r` | *Rename…* |
+| Add an empty account | (launching a new name creates it) | `n` | *New empty account…* |
+| Delete | `--account NICK --delete` | `d` | *Delete…* |
+
+```bash
+entangle --launch-claude --account work --rename job
+entangle --launch-claude --account job --delete                  # you must type: job
+entangle --launch-claude --account job --delete --confirm job    # same, for scripts
+```
+
+- Renaming moves the whole account (login, sessions, VS Code and desktop profiles) and recreates its Dock /
+  Start-menu launchers under the new name.
+- **Deleting is permanent** (login, every session of that account, its profiles) and always needs an explicit
+  confirmation: you type the account's exact name. `--yes` does not skip it; scripts pass `--confirm NICK`.
+  The web server refuses a delete that does not carry the name too.
+- The `default` account is your regular `~/.claude`: it cannot be moved or deleted. "Renaming" it sets an
+  **alias** instead (`--account default --rename perso`; `--rename default` clears it). The alias is shown in
+  every list and works as a second name (`--account perso`).
+- Each account directory can hold a `.entangle.json`, entangle's own per-account settings (Claude never reads
+  it; unknown keys are preserved). It holds the alias today. It sits in `~/.entangle/claude-accounts/<nick>/`
+  beside `config/`, or in `~/.claude/` for the default account; it is not part of a session backup.
+
 ### Dock icons and Start-menu shortcuts
 
 ```bash
@@ -484,7 +510,7 @@ entangle gui      [bundle] [--port N]
 
 **Some sessions are missing from the list.** Sessions recorded inside a temporary directory are hidden, since they are throwaway (some tools run Claude Code from a scratch folder and leave hundreds behind). Set `ENTANGLE_INCLUDE_TEMP=1` to show them.
 
-**Do other coding agents work?** Yes, and you do not have to say so. [OpenAI Codex CLI](https://github.com/openai/codex) and [opencode](https://github.com/anomalyco/opencode), [Kilo Code](https://kilo.ai) (its CLI, `kilo`) and [Cline](https://cline.bot) (3.x, CLI and VS Code) sessions are listed alongside your Claude Code ones by default, and share and send the same way:
+**Do other coding agents work?** Yes, and you do not have to say so. [OpenAI Codex CLI](https://github.com/openai/codex) and [opencode](https://github.com/anomalyco/opencode), [Kilo Code](https://kilo.ai) (its CLI, installed as `kilo` or `kilocode`) and [Cline](https://cline.bot) (3.x, CLI and VS Code) sessions are listed alongside your Claude Code ones by default, and share and send the same way:
 
 ```bash
 entangle sessions                   # every tool on this machine

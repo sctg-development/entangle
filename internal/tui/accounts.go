@@ -160,6 +160,9 @@ type launchState struct {
 	missing  map[launcher.Target]error
 	note     string
 	noteErr  bool
+	// op is the account operation being typed ("new", "rename"); subject is the
+	// account it applies to (rename and delete).
+	op, subject string
 }
 
 // launchedMsg reports a GUI app (VS Code, desktop) that was started.
@@ -217,8 +220,125 @@ func (m model) handleLaunchKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.mode = modeList
 	case "enter":
 		return m.launchSelected()
+	case "n":
+		return m.startAcctInput(modeAcctName, "new", ""), nil
+	case "r":
+		// For "default" this sets an alias: ~/.claude itself cannot move.
+		return m.startAcctInput(modeAcctName, "rename", m.ln.accounts[m.ln.acct]), nil
+	case "d":
+		nick := m.ln.accounts[m.ln.acct]
+		if nick == launcher.DefaultAccount {
+			m.ln.note, m.ln.noteErr = `"default" is your regular ~/.claude; it cannot be deleted.`, true
+			return m, nil
+		}
+		return m.startAcctInput(modeAcctDelete, "delete", nick), nil
 	}
 	return m, nil
+}
+
+// ---- add, rename, delete an account ----------------------------------------
+
+// startAcctInput opens the text prompt shared by "new", "rename" and "delete".
+// Delete uses it too because its confirmation is typing the account's name.
+func (m model) startAcctInput(md mode, op, subject string) model {
+	m.mode = md
+	m.ln.op, m.ln.subject, m.ln.note = op, subject, ""
+	m.input.SetValue("")
+	m.input.Placeholder = "account-name"
+	if op == "delete" {
+		m.input.Placeholder = subject
+	}
+	m.input.Focus()
+	return m
+}
+
+// handleAcctInputKey drives the account name prompt. Esc always backs out
+// without touching anything.
+func (m model) handleAcctInputKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "esc":
+		m.input.Blur()
+		m.mode = modeLaunch
+		return m, nil
+	case "enter":
+		val := strings.TrimSpace(m.input.Value())
+		m.input.Blur()
+		m.mode = modeLaunch
+		note, ok := "", true
+		switch m.ln.op {
+		case "new":
+			if _, err := launcher.CreateEmpty(val); err != nil {
+				note, ok = err.Error(), false
+			} else {
+				note = fmt.Sprintf("Created empty account %q. Launch it, then log in once with /login.", val)
+			}
+		case "rename":
+			extra, err := launcher.Rename(m.ln.subject, val)
+			if err != nil {
+				note, ok = err.Error(), false
+			} else {
+				note = strings.TrimSpace(fmt.Sprintf("Renamed %q to %q. %s", m.ln.subject, val, extra))
+			}
+		case "delete":
+			// Anything but the exact name aborts: no accidental one-key delete.
+			if !launcher.ConfirmedBy(m.ln.subject, val) {
+				m.ln.note, m.ln.noteErr = "Not confirmed - nothing was deleted.", true
+				return m, nil
+			}
+			extra, err := launcher.Delete(m.ln.subject)
+			if err != nil {
+				note, ok = err.Error(), false
+			} else {
+				note = strings.TrimSpace(fmt.Sprintf("Deleted account %q. %s", m.ln.subject, extra))
+			}
+		}
+		pick := val
+		if m.ln.op == "delete" || !ok || m.ln.subject == launcher.DefaultAccount {
+			pick = m.ln.subject
+		}
+		m = m.enterLaunch()
+		m.ln.note, m.ln.noteErr = note, !ok
+		for i, n := range m.ln.accounts {
+			if n == pick {
+				m.ln.acct = i
+			}
+		}
+		// The session list may have changed (renamed or deleted account).
+		return m, loadSessions(m.configDir)
+	}
+	return m.routeToChild(msg)
+}
+
+func (m model) acctInputView() string {
+	var title, prompt, hint string
+	switch m.ln.op {
+	case "new":
+		title, prompt = "New Claude account", "Name of the new, empty account:"
+		hint = "Letters, digits, '.', '_' and '-'. It starts with no login and no sessions."
+	case "rename":
+		title, prompt = "Rename account "+m.ln.subject, "New name:"
+		hint = "Login, sessions and profiles move with it."
+		if m.ln.subject == launcher.DefaultAccount {
+			hint = "~/.claude stays where it is: the new name is stored as an alias in its .entangle.json."
+		}
+	default:
+		infoLine := "This cannot be undone."
+		if infos, err := launcher.List(); err == nil {
+			for _, i := range infos {
+				if i.Nick == m.ln.subject {
+					infoLine = fmt.Sprintf("%d session(s) in %d project(s) will be lost. This cannot be undone.", i.Sessions, i.Projects)
+				}
+			}
+		}
+		title, prompt = "Delete account "+m.ln.subject+"?", "Type the account name ("+m.ln.subject+") to confirm:"
+		hint = "Its login, sessions and VS Code / desktop profiles are erased. " + infoLine
+	}
+	body := lipgloss.JoinVertical(lipgloss.Left,
+		accentStyle.Bold(true).Render(title), "",
+		dimStyle.Render(prompt), m.input.View(), "",
+		mutedStyle.Render(hint), "",
+		keyHint("↵", "ok")+"    "+keyHint("esc", "cancel"))
+	return cardStyle.Render(body)
 }
 
 func (m model) launchSelected() (tea.Model, tea.Cmd) {
@@ -278,9 +398,9 @@ func (m model) launchView() string {
 	var accts []string
 	for i, n := range m.ln.accounts {
 		if i == m.ln.acct {
-			accts = append(accts, accentStyle.Bold(true).Render("["+n+"]"))
+			accts = append(accts, accentStyle.Bold(true).Render("["+launcher.DisplayName(n)+"]"))
 		} else {
-			accts = append(accts, dimStyle.Render(" "+n+" "))
+			accts = append(accts, dimStyle.Render(" "+launcher.DisplayName(n)+" "))
 		}
 	}
 	rows = append(rows, labelStyle.Render("account")+" "+strings.Join(accts, " "), "")
@@ -314,6 +434,7 @@ func (m model) launchView() string {
 		mutedStyle.Render("Each account has its own login and sessions. The CLI opens here"),
 		mutedStyle.Render("and returns when you exit; VS Code and the app open separately."),
 		"",
-		keyHint("←→", "account")+"    "+keyHint("↑↓", "choose")+"    "+keyHint("↵", "launch")+"    "+keyHint("esc", "back"))
+		keyHint("←→", "account")+"    "+keyHint("↑↓", "choose")+"    "+keyHint("↵", "launch")+"    "+keyHint("esc", "back"),
+		keyHint("n", "new account")+"    "+keyHint("r", "rename")+"    "+keyHint("d", "delete"))
 	return cardStyle.Render(lipgloss.JoinVertical(lipgloss.Left, rows...))
 }

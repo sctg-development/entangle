@@ -343,3 +343,32 @@ func TestKiloIsAVariant(t *testing.T) {
 		t.Fatalf("locate: ok=%v err=%v db=%q looked=%q", ok2, err, r.Get(KeyDBPath), looked)
 	}
 }
+
+// Kilo's CLI is installed as `kilocode` by its package; with no `kilo` on PATH
+// it must still be found, and its database read.
+func TestKiloFoundUnderItsKilocodeName(t *testing.T) {
+	p := Provider{v: &kiloVariant}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	dataDir := filepath.Join(home, ".local", "share", "kilo")
+	if err := os.MkdirAll(dataDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	db := filepath.Join(dataDir, "kilo.db")
+	if err := os.WriteFile(db, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	old := lookPath
+	t.Cleanup(func() { lookPath = old })
+	lookPath = func(n string) (string, error) {
+		if n == "kilocode" {
+			return "/usr/local/bin/kilocode", nil
+		}
+		return "", os.ErrNotExist
+	}
+	r, ok, err := p.Locate("")
+	if err != nil || !ok || r.Get(KeyBinary) != "/usr/local/bin/kilocode" {
+		t.Fatalf("locate: ok=%v err=%v bin=%q", ok, err, r.Get(KeyBinary))
+	}
+}

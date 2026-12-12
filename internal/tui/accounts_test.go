@@ -168,3 +168,54 @@ func TestLaunchScreenOffersTargetsAndInstallHelp(t *testing.T) {
 		t.Error("esc should return to the list")
 	}
 }
+
+// typeText feeds a string to the focused prompt, one rune at a time.
+func typeText(t *testing.T, m model, s string) model {
+	t.Helper()
+	for _, r := range s {
+		m = press(t, m, string(r))
+	}
+	return m
+}
+
+func enter(t *testing.T, m model) model {
+	t.Helper()
+	mm, _ := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	return mm.(model)
+}
+
+// TestLaunchScreenAddRenameDelete: n creates an empty account, r renames it,
+// and d deletes it only once its exact name is typed.
+func TestLaunchScreenAddRenameDelete(t *testing.T) {
+	t.Setenv("ENTANGLE_ACCOUNTS_DIR", t.TempDir())
+	t.Setenv("HOME", t.TempDir())
+	m := newModel("", transfer.Config{}, "0.6.0", "")
+	m = m.enterLaunch()
+
+	m = press(t, m, "n")
+	m = enter(t, typeText(t, m, "work"))
+	if _, err := os.Stat(filepath.Join(os.Getenv("ENTANGLE_ACCOUNTS_DIR"), "work", "config")); err != nil {
+		t.Fatalf("n did not create the account: %v", err)
+	}
+	if got := m.ln.accounts[m.ln.acct]; got != "work" {
+		t.Fatalf("new account not selected, on %q", got)
+	}
+
+	m = press(t, m, "r")
+	m = enter(t, typeText(t, m, "job"))
+	if got := m.ln.accounts[m.ln.acct]; got != "job" {
+		t.Fatalf("renamed account not selected, on %q", got)
+	}
+
+	// A wrong confirmation keeps the account.
+	m = press(t, m, "d")
+	m = enter(t, typeText(t, m, "y"))
+	if _, err := os.Stat(filepath.Join(os.Getenv("ENTANGLE_ACCOUNTS_DIR"), "job")); err != nil {
+		t.Fatal("account deleted without the exact name")
+	}
+	m = press(t, m, "d")
+	m = enter(t, typeText(t, m, "job"))
+	if _, err := os.Stat(filepath.Join(os.Getenv("ENTANGLE_ACCOUNTS_DIR"), "job")); err == nil {
+		t.Fatal("account still there after a typed confirmation")
+	}
+}

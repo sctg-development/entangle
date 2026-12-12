@@ -75,6 +75,11 @@ func Lookup(nick string) (Account, error) {
 	if err := ValidName(nick); err != nil {
 		return Account{}, err
 	}
+	// The default account's alias is a second name for ~/.claude. A real
+	// directory of that name wins, though CreateEmpty/Rename never let one be made.
+	if aliasOwner(nick) && !dirExists(filepath.Join(mustRoot(), nick)) {
+		return Lookup(DefaultAccount)
+	}
 	root, err := Root()
 	if err != nil {
 		return Account{}, err
@@ -89,6 +94,8 @@ func Lookup(nick string) (Account, error) {
 	a.Exists = dirExists(a.ConfigDir)
 	return a, nil
 }
+
+func mustRoot() string { r, _ := Root(); return r }
 
 // Create makes the account's directories. It is a no-op for existing ones.
 func Create(a Account) error {
@@ -106,6 +113,7 @@ func Create(a Account) error {
 // Info is one row of the account listing.
 type Info struct {
 	Account
+	Alias    string // from .entangle.json, "" if none
 	Email    string // from the account's own .claude.json, "" if not logged in yet
 	Projects int
 	Sessions int
@@ -142,7 +150,7 @@ func List() ([]Info, error) {
 }
 
 func inspect(a Account) Info {
-	info := Info{Account: a}
+	info := Info{Account: a, Alias: Alias(a.Nick)}
 	p, err := claudedir.Locate(a.ConfigDir)
 	if a.Nick == DefaultAccount {
 		// The default account keeps ~/.claude.json beside ~/.claude, not inside it.

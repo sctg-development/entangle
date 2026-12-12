@@ -14,9 +14,11 @@ var kiloVariant = variant{
 	id:      agent.Kilo,
 	display: "Kilo Code",
 	binary:  "kilo",
-	dataDir: []string{".local", "share", "kilo"},
-	dbFile:  "kilo.db",
-	prefix:  "agents/kilo/",
+	// The CLI's npm/release package installs it as `kilocode`.
+	altBinaries: []string{"kilocode"},
+	dataDir:     []string{".local", "share", "kilo"},
+	dbFile:      "kilo.db",
+	prefix:      "agents/kilo/",
 	// The VS Code extension and the terminal CLI can run on different release
 	// channels, and each channel has its own database (kilo.db,
 	// kilo-keypool-live.db, ...). `kilo db` only ever reads the one its own

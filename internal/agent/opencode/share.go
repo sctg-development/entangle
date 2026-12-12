@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/gowtham-sai-yadav/entangle/internal/agent"
@@ -115,9 +116,12 @@ func (p Provider) Unpack(r agent.Roots, entries []agent.Entry, targetDir string)
 	// Report the id opencode kept, so the receiver can find the session. Import
 	// preserves the session id and only re-homes the project fields.
 	id := sessionIDFrom(raw)
-	hint := "run `" + p.variant().binary + "` in " + targetDir + " and pick the session"
+	// Name the command as it is installed here (kilo or kilocode), not the
+	// canonical name, so the hint can be pasted as it is.
+	cmdName := strings.TrimSuffix(filepath.Base(bin), ".exe")
+	hint := "run `" + cmdName + "` in " + targetDir + " and pick the session"
 	if id != "" {
-		hint = p.variant().binary + " --session " + id + "   (from " + targetDir + ")"
+		hint = cmdName + " --session " + id + "   (from " + targetDir + ")"
 	}
 	return &agent.Unpacked{SessionID: id, Written: 1, ResumeHint: hint}, nil
 }

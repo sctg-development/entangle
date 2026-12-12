@@ -45,6 +45,8 @@ func isLauncherArg(a string) bool {
 //	entangle --launch-claude                       list accounts
 //	entangle --launch-claude --account NICK --send    send a backup to another computer
 //	entangle --launch-claude --account NICK --export  write a backup tarball
+//	entangle --launch-claude --account NICK --rename NEWNICK
+//	entangle --launch-claude --account NICK --delete [--confirm NICK]
 func runLauncher(args []string) error {
 	// --alert is for the Start-menu shortcuts, which have no console to read an
 	// error in: it shows a failure in a dialog. Stripped here so it is never
@@ -91,7 +93,10 @@ func runLauncherArgs(args []string) error {
 	remove := fs.Bool("remove", false, "with --dock: delete those launchers instead")
 	pin := fs.Bool("pin", false, "with --dock on macOS: also add the apps to the Dock")
 	menu := fs.Bool("menu", false, "pick an account and what to launch from a terminal menu")
-	yes := fs.Bool("yes", false, "skip confirmation prompts")
+	yes := fs.Bool("yes", false, "skip confirmation prompts (never the one for --delete)")
+	rename := fs.String("rename", "", "rename --account to this new nickname")
+	del := fs.Bool("delete", false, "permanently delete --account (login, sessions and profiles); asks you to type its name")
+	confirmDel := fs.String("confirm", "", "with --delete: the account's name, to confirm without a prompt (for scripts)")
 	appID := fs.String("app-id", envOr("ENTANGLE_APP_ID", ""), "wormhole AppID")
 	rendezvous := fs.String("rendezvous", envOr("ENTANGLE_RENDEZVOUS", ""), "rendezvous server URL")
 	relay := fs.String("relay", envOr("ENTANGLE_RELAY", ""), "transit relay host:port")
@@ -110,7 +115,16 @@ func runLauncherArgs(args []string) error {
 	}
 	passthrough = append(pos, passthrough...)
 
+	manage := *rename != "" || *del
 	switch {
+	case manage && (target != "" || *send || *export || *dock || *menu):
+		return errors.New("--rename and --delete cannot be combined with a launch target, --send, --export, --dock or --menu")
+	case *rename != "" && *del:
+		return errors.New("choose one of --rename or --delete")
+	case *rename != "":
+		return renameAccount(*account, *rename)
+	case *del:
+		return deleteAccount(*account, *confirmDel)
 	case target != "" && (*send || *export || *dock || *menu):
 		return errors.New("a launch target cannot be combined with --send, --export, --dock or --menu")
 	case target != "":
@@ -190,7 +204,7 @@ func listAccounts(only string) error {
 		if login == "" {
 			login = "(not logged in)"
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%d\t%d\t%s\n", i.Nick, login, i.Projects, i.Sessions, i.ConfigDir)
+		fmt.Fprintf(tw, "%s\t%s\t%d\t%d\t%s\n", launcher.DisplayName(i.Nick), login, i.Projects, i.Sessions, i.ConfigDir)
 		shown++
 	}
 	tw.Flush()
@@ -215,6 +229,68 @@ func printMissingTools() {
 		fmt.Println(strings.Join(lines, "\n"))
 		fmt.Println("(launch one for the full instructions)")
 	}
+}
+
+// renameAccount renames a named account. No confirmation: nothing is lost, and
+// the old name can be restored by renaming back.
+func renameAccount(nick, newNick string) error {
+	if nick == "" {
+		return missingAccount()
+	}
+	note, err := launcher.Rename(nick, newNick)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("Renamed account %q to %q.\n", nick, newNick)
+	if note != "" {
+		fmt.Println(note)
+	}
+	return nil
+}
+
+// deleteAccount permanently deletes a named account after an explicit
+// confirmation: the user must type the account's name. --yes deliberately does
+// not skip it. Scripts pass --confirm NICK, which is the same explicit act.
+func deleteAccount(nick, confirmed string) error {
+	if nick == "" {
+		return missingAccount()
+	}
+	if a, err := launcher.Lookup(nick); err == nil && a.Nick == launcher.DefaultAccount {
+		return errors.New(`the "default" account is your regular ~/.claude directory; entangle never deletes it`)
+	}
+	infos, err := launcher.List()
+	if err != nil {
+		return err
+	}
+	var info *launcher.Info
+	for i := range infos {
+		if infos[i].Nick == nick {
+			info = &infos[i]
+		}
+	}
+	if info == nil {
+		return fmt.Errorf("account %q does not exist (see: entangle --launch-claude)", nick)
+	}
+	if confirmed == "" {
+		fmt.Printf("This permanently deletes account %q: its login, %d session(s) in %d project(s),\n", nick, info.Sessions, info.Projects)
+		fmt.Printf("and its VS Code and desktop profiles, under\n  %s\nThis cannot be undone.\n", filepath.Dir(info.ConfigDir))
+		fmt.Printf("Type the account name (%s) to confirm, anything else aborts: ", nick)
+		line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+		confirmed = line
+	}
+	if !launcher.ConfirmedBy(nick, confirmed) {
+		fmt.Println("Aborted - nothing was deleted.")
+		return nil
+	}
+	note, err := launcher.Delete(nick)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("Deleted account %q.\n", nick)
+	if note != "" {
+		fmt.Println(note)
+	}
+	return nil
 }
 
 func launchAccount(targetName, nick string, extra []string, yes bool) error {

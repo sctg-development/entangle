@@ -84,6 +84,9 @@ func Serve(port int, bundle, version string) error {
 	mux.HandleFunc("/api/launchers", launchersHandler)
 	mux.HandleFunc("/api/launch", launchHandler)
 	mux.HandleFunc("/api/copy", copyHandler)
+	mux.HandleFunc("/api/account/new", accountNewHandler)
+	mux.HandleFunc("/api/account/rename", accountRenameHandler)
+	mux.HandleFunc("/api/account/delete", accountDeleteHandler)
 
 	fmt.Println("entangle GUI is running at", url)
 	fmt.Println("Your browser should open automatically. Press Ctrl+C here to stop.")
@@ -222,7 +225,13 @@ func launchersHandler(w http.ResponseWriter, r *http.Request) {
 			accounts = append([]string{launcher.DefaultAccount}, accounts...)
 		}
 	}
-	writeJSON(w, map[string]any{"accounts": accounts, "targets": targets})
+	aliases := map[string]string{}
+	for _, a := range accounts {
+		if al := launcher.Alias(a); al != "" {
+			aliases[a] = al
+		}
+	}
+	writeJSON(w, map[string]any{"accounts": accounts, "targets": targets, "aliases": aliases})
 }
 
 type launchReq struct {
@@ -331,6 +340,73 @@ func copyHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeErr(w, fmt.Errorf("that Claude session was not found in account %q", req.From))
+}
+
+type accountReq struct {
+	Account string `json:"account"`
+	NewName string `json:"newName"`
+	// Confirm must equal Account for a delete. Enforced here, not only in the
+	// page, so no client can delete an account without typing its name.
+	Confirm string `json:"confirm"`
+}
+
+// accountNewHandler creates an empty account (no login, no sessions).
+func accountNewHandler(w http.ResponseWriter, r *http.Request) {
+	if !requireJSON(w, r) {
+		return
+	}
+	var req accountReq
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, err)
+		return
+	}
+	a, err := launcher.CreateEmpty(req.NewName)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, map[string]string{"message": "Created empty account " + a.Nick + ". Launch it, then log in once with /login."})
+}
+
+// accountRenameHandler renames a named account.
+func accountRenameHandler(w http.ResponseWriter, r *http.Request) {
+	if !requireJSON(w, r) {
+		return
+	}
+	var req accountReq
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, err)
+		return
+	}
+	note, err := launcher.Rename(req.Account, req.NewName)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, map[string]string{"message": strings.TrimSpace("Renamed " + req.Account + " to " + req.NewName + ". " + note)})
+}
+
+// accountDeleteHandler permanently deletes a named account, but only when the
+// request carries the account's exact name as confirmation.
+func accountDeleteHandler(w http.ResponseWriter, r *http.Request) {
+	if !requireJSON(w, r) {
+		return
+	}
+	var req accountReq
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, err)
+		return
+	}
+	if !launcher.ConfirmedBy(req.Account, req.Confirm) {
+		writeErr(w, fmt.Errorf("not confirmed: type the account name to delete it"))
+		return
+	}
+	note, err := launcher.Delete(req.Account)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, map[string]string{"message": strings.TrimSpace("Deleted account " + req.Account + ". " + note)})
 }
 
 type planReq struct {

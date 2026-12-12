@@ -117,10 +117,14 @@ func execRunnerEnv(env []string, dir, bin string, args ...string) ([]byte, error
 type variant struct {
 	id      agent.ID
 	display string
-	binary  string   // executable looked up on PATH
-	dataDir []string // data directory, relative to home
-	dbFile  string   // database file name inside dataDir
-	prefix  string   // bundle prefix, which must be unique per tool
+	binary  string // executable looked up on PATH
+	// altBinaries are other names the same CLI is installed under. Kilo's npm
+	// package installs the command as `kilocode`, not `kilo`; both are the same
+	// program and read the same databases.
+	altBinaries []string
+	dataDir     []string // data directory, relative to home
+	dbFile      string   // database file name inside dataDir
+	prefix      string   // bundle prefix, which must be unique per tool
 	// dbEnv names the environment variable that points the CLI at a database
 	// file, and dbGlob matches every database file in dataDir. Both are set only
 	// for tools that keep several databases side by side (see kilo.go); empty
@@ -167,6 +171,12 @@ func (p Provider) Locate(override string) (agent.Roots, bool, error) {
 	}
 	v := p.variant()
 	bin, lookErr := lookPath(v.binary)
+	for _, alt := range v.altBinaries {
+		if lookErr == nil {
+			break
+		}
+		bin, lookErr = lookPath(alt)
+	}
 	dataDir := filepath.Join(append([]string{home}, v.dataDir...)...)
 	roots := agent.Roots{
 		Home:      home,

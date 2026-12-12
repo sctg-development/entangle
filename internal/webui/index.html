@@ -354,6 +354,11 @@
     <div class="body">
       <div class="targets" id="targets"></div>
       <div class="note hidden" id="launchMsg"></div>
+      <div class="actions" id="acctManage" style="margin-top:14px">
+        <button class="ghost" id="acctNew">New empty account…</button>
+        <button class="ghost" id="acctRename">Rename…</button>
+        <button class="ghost" id="acctDelete">Delete…</button>
+      </div>
     </div>
   </section>
 
@@ -534,7 +539,7 @@ async function loadLaunchers() {
   try { d = await (await fetch('/api/launchers')).json(); } catch (_) { return; }
   if (!launchAcct || !d.accounts.includes(launchAcct)) launchAcct = d.accounts[0];
   $('launchAccts').innerHTML = d.accounts.map(a =>
-    `<button class="chip" data-a="${esc(a)}" aria-pressed="${a === launchAcct}">${esc(a)}</button>`).join('');
+    `<button class="chip" data-a="${esc(a)}" aria-pressed="${a === launchAcct}">${esc(a)}${d.aliases && d.aliases[a] ? ' (' + esc(d.aliases[a]) + ')' : ''}</button>`).join('');
   [...$('launchAccts').querySelectorAll('.chip')].forEach(b => {
     b.onclick = () => { launchAcct = b.dataset.a; loadLaunchers(); };
   });
@@ -548,6 +553,39 @@ async function loadLaunchers() {
     </div>`).join('');
   [...$('targets').querySelectorAll('button[data-t]')].forEach(b => { b.onclick = () => launch(b); });
 }
+
+/* ---- add, rename, delete an account ------------------------------------ */
+
+async function manageAccount(path, body) {
+  const msg = $('launchMsg');
+  msg.classList.remove('hidden', 'err'); msg.textContent = 'Working…';
+  try {
+    const r = await fetch(path, {method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(body)});
+    const d = await r.json();
+    msg.textContent = r.ok ? d.message : d.error;
+    msg.classList.toggle('err', !r.ok);
+    if (r.ok) { loadLaunchers(); loadSessions(); }
+  } catch (e) { msg.textContent = String(e); msg.classList.add('err'); }
+}
+
+$('acctNew').onclick = () => {
+  const n = prompt('Name of the new, empty account (letters, digits, . _ -):');
+  if (n && n.trim()) manageAccount('/api/account/new', {newName: n.trim()});
+};
+$('acctRename').onclick = () => {
+  const n = prompt(launchAcct === 'default'
+    ? 'Alias for the default account (~/.claude stays where it is; the alias is stored in its .entangle.json):'
+    : 'New name for account ' + launchAcct + ':');
+  if (n && n.trim()) manageAccount('/api/account/rename', {account: launchAcct, newName: n.trim()});
+};
+$('acctDelete').onclick = () => {
+  if (launchAcct === 'default') { alert('"default" is your regular ~/.claude; it cannot be deleted.'); return; }
+  // Typing the name is the explicit confirmation; the server checks it too.
+  const t = prompt('This permanently deletes account ' + launchAcct + ': its login, ALL its sessions and its profiles. This cannot be undone.\n\nType the account name (' + launchAcct + ') to confirm:');
+  if (t === null) return;
+  manageAccount('/api/account/delete', {account: launchAcct, confirm: t.trim()});
+};
 
 /* Applied after esc(), so only text already made safe is turned into links. */
 const linkify = html => html.replace(/https:\/\/[^\s<)]+/g, u => `<a href="${u}" target="_blank" rel="noopener">${u}</a>`);
