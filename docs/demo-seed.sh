@@ -103,3 +103,18 @@ if [ -n "${DEMO_OPENCODE_DB:-}" ]; then
     echo "seeded 1 demo opencode session in $DEMO_OPENCODE_DB"
   fi
 fi
+
+# --- a second Claude account --------------------------------------------------
+# With DEMO_ACCOUNTS_DIR set, add a named account "work" (own config dir, own
+# sessions) next to the default one, so the recording can show several accounts
+# in one list, the launch screen, and rename / new / delete. Point entangle at it
+# with ENTANGLE_ACCOUNTS_DIR=$DEMO_ACCOUNTS_DIR.
+if [ -n "${DEMO_ACCOUNTS_DIR:-}" ]; then
+  rm -rf "$DEMO_ACCOUNTS_DIR"
+  work="$DEMO_ACCOUNTS_DIR/work/config"
+  mkdir -p "$work/projects" "$DEMO_ACCOUNTS_DIR/work/vscode" "$DEMO_ACCOUNTS_DIR/work/desktop"
+  DEMO="$work"
+  seed "-Users-dev-billing" "/Users/dev/billing" "5c1a3e77-ee55-4d44-9a2b-000000000011" "add VAT rules for the EU invoices" 37 30
+  seed "-Users-dev-infra"   "/Users/dev/infra"   "6d2b4f88-ff66-4e55-8b3c-000000000012" "move the cron jobs to Kubernetes"  21 600
+  echo "seeded the demo account 'work' in $DEMO_ACCOUNTS_DIR"
+fi
