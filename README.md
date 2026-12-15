@@ -84,6 +84,15 @@ This installs into `$(go env GOPATH)/bin` (usually `~/go/bin`). If the command i
 
 **Direct download:** grab the file for your machine from the [latest release](https://github.com/sctg-development/entangle/releases/latest) (`...-darwin-arm64` for Apple Silicon, `-darwin-amd64` for Intel Macs, `-linux-amd64`, or `-windows-amd64.exe`), then on macOS/Linux `chmod +x` it and move it onto your PATH.
 
+**Windows installers (optional server settings):** both the `.exe` and the `.msi` installer can set the `ENTANGLE_RENDEZVOUS`, `ENTANGLE_RELAY` and `ENTANGLE_WORDLIST` environment variables (see [Run your own relay](#run-your-own-relay)). The wizard has an optional page for them; leave fields empty for the public defaults. Unattended installs take the same values (quote anything containing `/` in the `.exe` form):
+
+```powershell
+.\entangle-windows-amd64.exe /S /RENDEZVOUS="wss://wormhole.example.org/v1" /RELAY="wormhole.example.org:4001" /WORDLIST=fr
+msiexec /i entangle-windows-amd64.msi /qn ENTANGLE_RENDEZVOUS=wss://wormhole.example.org/v1 ENTANGLE_RELAY=wormhole.example.org:4001 ENTANGLE_WORDLIST=fr
+```
+
+The variables follow the install scope (all users: system, current user: user) and are removed by the uninstaller.
+
 **From source:**
 
 ```bash

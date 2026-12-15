@@ -6,6 +6,13 @@
   The WixUI_Advanced wizard asks "Just for me" (per-user, no admin) or
   "All users" (Program Files, needs admin). entangle.exe is added to the matching
   PATH (user or system) and removed again on uninstall.
+
+  Optional settings: an extra wizard page (EnvDlg, between the folder page and the
+  final Install page) sets the ENTANGLE_RENDEZVOUS, ENTANGLE_RELAY and ENTANGLE_WORDLIST
+  environment variables, machine or user scope like PATH. Unattended installs use the
+  same public properties:
+    msiexec /i entangle.msi /qn ENTANGLE_RENDEZVOUS=wss://host/v1 ENTANGLE_RELAY=host:4001 ENTANGLE_WORDLIST=fr
+  Empty values create nothing; created variables are removed on uninstall.
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
      xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
@@ -20,6 +27,12 @@
     <WixVariable Id="WixUILicenseRtf" Value="$(LicenseRtf)" />
     <ui:WixUI Id="WixUI_Advanced" />
 
+    <!-- Public (upper-case) so they can be set on the msiexec command line and are
+         passed to the elevated install sequence. -->
+    <Property Id="ENTANGLE_RENDEZVOUS" Secure="yes" />
+    <Property Id="ENTANGLE_RELAY" Secure="yes" />
+    <Property Id="ENTANGLE_WORDLIST" Secure="yes" />
+
     <StandardDirectory Id="ProgramFiles64Folder">
       <Directory Id="APPLICATIONFOLDER" Name="entangle" />
     </StandardDirectory>
@@ -31,8 +44,54 @@
     <Feature Id="Main" Title="entangle" Level="1">
       <ComponentGroupRef Id="AppFiles" />
       <ComponentRef Id="ClaudeMenuShortcut" />
+      <ComponentGroupRef Id="EnvVars" />
     </Feature>
   </Package>
+
+  <Fragment>
+    <!-- Optional-settings page. WixUI_Advanced goes InstallScopeDlg/InstallDirDlg ->
+         FeaturesDlg (the page with the Install button) for a new install. A NewDialog
+         event published later (higher Order) than the stock one wins, so these rows
+         redirect that last step through EnvDlg without copying the whole wizard. -->
+    <UI>
+      <Dialog Id="EnvDlg" Width="370" Height="270" Title="entangle Setup">
+        <Control Id="Title" Type="Text" X="15" Y="6" Width="340" Height="15" Transparent="yes" NoPrefix="yes"
+                 Text="{\WixUI_Font_Title}Server settings (optional)" />
+        <Control Id="Intro" Type="Text" X="15" Y="26" Width="340" Height="36" Transparent="yes" NoPrefix="yes"
+                 Text="Only needed to use your own magic-wormhole servers or a fixed wordlist. Leave a field empty to keep the public defaults. They are stored as environment variables and removed when entangle is uninstalled." />
+        <Control Id="RendezvousLabel" Type="Text" X="15" Y="72" Width="340" Height="12" Transparent="yes" NoPrefix="yes"
+                 Text="Rendezvous server URL (e.g. wss://wormhole.example.org/v1):" />
+        <Control Id="RendezvousEdit" Type="Edit" X="15" Y="86" Width="340" Height="15" Property="ENTANGLE_RENDEZVOUS" />
+        <Control Id="RelayLabel" Type="Text" X="15" Y="110" Width="340" Height="12" Transparent="yes" NoPrefix="yes"
+                 Text="Transit relay host:port (e.g. wormhole.example.org:4001):" />
+        <Control Id="RelayEdit" Type="Edit" X="15" Y="124" Width="340" Height="15" Property="ENTANGLE_RELAY" />
+        <Control Id="WordlistLabel" Type="Text" X="15" Y="148" Width="340" Height="12" Transparent="yes" NoPrefix="yes"
+                 Text="Wordlist: en, fr, de, es, it, pt, or the path of a custom file:" />
+        <Control Id="WordlistEdit" Type="Edit" X="15" Y="162" Width="340" Height="15" Property="ENTANGLE_WORDLIST" />
+
+        <Control Id="Back" Type="PushButton" X="180" Y="243" Width="56" Height="17" Text="!(loc.WixUIBack)" />
+        <Control Id="Next" Type="PushButton" X="236" Y="243" Width="56" Height="17" Default="yes" Text="!(loc.WixUINext)" />
+        <Control Id="Cancel" Type="PushButton" X="304" Y="243" Width="56" Height="17" Cancel="yes" Text="!(loc.WixUICancel)">
+          <Publish Event="SpawnDialog" Value="CancelDlg" />
+        </Control>
+      </Dialog>
+
+      <!-- Forward -->
+      <Publish Dialog="InstallDirDlg" Control="Next" Event="NewDialog" Value="EnvDlg" Order="5"
+               Condition="WIXUI_DONTVALIDATEPATH OR WIXUI_INSTALLDIR_VALID=&quot;1&quot;" />
+      <Publish Dialog="InstallScopeDlg" Control="Next" Event="NewDialog" Value="EnvDlg" Order="8"
+               Condition="WixAppFolder = &quot;WixPerUserFolder&quot;" />
+      <Publish Dialog="EnvDlg" Control="Next" Event="NewDialog" Value="FeaturesDlg" Order="1" />
+
+      <!-- Back -->
+      <Publish Dialog="FeaturesDlg" Control="Back" Event="NewDialog" Value="EnvDlg" Order="2"
+               Condition="NOT Installed" />
+      <Publish Dialog="EnvDlg" Control="Back" Event="NewDialog" Value="InstallDirDlg" Order="1"
+               Condition="WixAppFolder = &quot;WixPerMachineFolder&quot;" />
+      <Publish Dialog="EnvDlg" Control="Back" Event="NewDialog" Value="InstallScopeDlg" Order="2"
+               Condition="WixAppFolder = &quot;WixPerUserFolder&quot;" />
+    </UI>
+  </Fragment>
 
   <Fragment>
     <!-- Start-menu entry opening the Claude multi-account picker. Per-account
@@ -66,6 +125,52 @@
         <RegistryValue Root="HKCU" Key="Software\entangle" Name="PathUser" Type="integer" Value="1" KeyPath="yes" />
         <Environment Id="PathCurrentUser" Name="PATH" Value="[APPLICATIONFOLDER]" Action="set"
                      Part="last" System="no" Permanent="no" />
+      </Component>
+    </ComponentGroup>
+  </Fragment>
+
+  <Fragment>
+    <!-- One component per variable and scope. A component is installed only when the
+         scope matches and a value was given, so empty fields create nothing.
+         Permanent="no" makes Windows Installer delete the variable on uninstall. -->
+    <ComponentGroup Id="EnvVars" Directory="APPLICATIONFOLDER">
+      <Component Id="EnvRendezvousMachine" Guid="0A4B7C1E-92D3-4F65-8E1A-6C3D5B7F9A01"
+                 Condition="ALLUSERS=1 AND ENTANGLE_RENDEZVOUS&lt;&gt;&quot;&quot;">
+        <RegistryValue Root="HKLM" Key="Software\entangle" Name="EnvRendezvous" Type="integer" Value="1" KeyPath="yes" />
+        <Environment Id="EnvRendezvousSys" Name="ENTANGLE_RENDEZVOUS" Value="[ENTANGLE_RENDEZVOUS]"
+                     Action="set" System="yes" Permanent="no" />
+      </Component>
+      <Component Id="EnvRendezvousUser" Guid="0A4B7C1E-92D3-4F65-8E1A-6C3D5B7F9A02"
+                 Condition="NOT (ALLUSERS=1) AND ENTANGLE_RENDEZVOUS&lt;&gt;&quot;&quot;">
+        <RegistryValue Root="HKCU" Key="Software\entangle" Name="EnvRendezvous" Type="integer" Value="1" KeyPath="yes" />
+        <Environment Id="EnvRendezvousUsr" Name="ENTANGLE_RENDEZVOUS" Value="[ENTANGLE_RENDEZVOUS]"
+                     Action="set" System="no" Permanent="no" />
+      </Component>
+
+      <Component Id="EnvRelayMachine" Guid="0A4B7C1E-92D3-4F65-8E1A-6C3D5B7F9A03"
+                 Condition="ALLUSERS=1 AND ENTANGLE_RELAY&lt;&gt;&quot;&quot;">
+        <RegistryValue Root="HKLM" Key="Software\entangle" Name="EnvRelay" Type="integer" Value="1" KeyPath="yes" />
+        <Environment Id="EnvRelaySys" Name="ENTANGLE_RELAY" Value="[ENTANGLE_RELAY]"
+                     Action="set" System="yes" Permanent="no" />
+      </Component>
+      <Component Id="EnvRelayUser" Guid="0A4B7C1E-92D3-4F65-8E1A-6C3D5B7F9A04"
+                 Condition="NOT (ALLUSERS=1) AND ENTANGLE_RELAY&lt;&gt;&quot;&quot;">
+        <RegistryValue Root="HKCU" Key="Software\entangle" Name="EnvRelay" Type="integer" Value="1" KeyPath="yes" />
+        <Environment Id="EnvRelayUsr" Name="ENTANGLE_RELAY" Value="[ENTANGLE_RELAY]"
+                     Action="set" System="no" Permanent="no" />
+      </Component>
+
+      <Component Id="EnvWordlistMachine" Guid="0A4B7C1E-92D3-4F65-8E1A-6C3D5B7F9A05"
+                 Condition="ALLUSERS=1 AND ENTANGLE_WORDLIST&lt;&gt;&quot;&quot;">
+        <RegistryValue Root="HKLM" Key="Software\entangle" Name="EnvWordlist" Type="integer" Value="1" KeyPath="yes" />
+        <Environment Id="EnvWordlistSys" Name="ENTANGLE_WORDLIST" Value="[ENTANGLE_WORDLIST]"
+                     Action="set" System="yes" Permanent="no" />
+      </Component>
+      <Component Id="EnvWordlistUser" Guid="0A4B7C1E-92D3-4F65-8E1A-6C3D5B7F9A06"
+                 Condition="NOT (ALLUSERS=1) AND ENTANGLE_WORDLIST&lt;&gt;&quot;&quot;">
+        <RegistryValue Root="HKCU" Key="Software\entangle" Name="EnvWordlist" Type="integer" Value="1" KeyPath="yes" />
+        <Environment Id="EnvWordlistUsr" Name="ENTANGLE_WORDLIST" Value="[ENTANGLE_WORDLIST]"
+                     Action="set" System="no" Permanent="no" />
       </Component>
     </ComponentGroup>
   </Fragment>
