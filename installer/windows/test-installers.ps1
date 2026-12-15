@@ -67,7 +67,13 @@ function Test-Nsis([string]$Scope) {
   if ($p.ExitCode -ne 0) { Write-Host "FAIL [$label] install exit $($p.ExitCode)" -ForegroundColor Red; $script:failures++; return }
   Assert-State $label $Scope $true
   $root = if ($Scope -eq 'machine') { 'HKLM' } else { 'HKCU' }
-  $dir = (Get-ItemProperty "${root}:\Software\Microsoft\Windows\CurrentVersion\Uninstall\entangle").InstallLocation
+  # makensis produces a 32-bit installer, so on 64-bit Windows its HKLM writes land
+  # in the Wow6432Node view: look there too.
+  $key = @("${root}:\Software\Microsoft\Windows\CurrentVersion\Uninstall\entangle",
+           "${root}:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\entangle") |
+    Where-Object { Test-Path $_ } | Select-Object -First 1
+  if (-not $key) { Write-Host "FAIL [$label] uninstall registry key not found" -ForegroundColor Red; $script:failures++; return }
+  $dir = (Get-ItemProperty $key).InstallLocation
   # "_?=" keeps the uninstaller in place and synchronous (it otherwise copies itself
   # to %TEMP% and returns immediately), so the checks below do not race with it.
   $p = Start-Process "$dir\uninstall.exe" -Wait -PassThru -ArgumentList "/S $mode _?=$dir"
