@@ -142,7 +142,7 @@ func refreshDock(oldNick, newNick string) string {
 		return "" // no dock on this system, or none was ever made
 	}
 	if _, err := InstallDock([]string{newNick}); err != nil {
-		return fmt.Sprintf("The old Dock/Start-menu launchers were removed but new ones could not be created (%v). Run: entangle --launch-claude --dock --account %s", err, newNick)
+		return fmt.Sprintf("The old Dock/Start-menu launchers were removed but new ones could not be created (%v). Run: entangle launch --dock --account %s", err, newNick)
 	}
 	return "The Dock/Start-menu launchers were recreated under the new name."
 }

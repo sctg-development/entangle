@@ -1,8 +1,10 @@
 package tui
 
 import (
+	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
@@ -163,6 +165,33 @@ type launchState struct {
 	// op is the account operation being typed ("new", "rename"); subject is the
 	// account it applies to (rename and delete).
 	op, subject string
+	// active are the accounts that exist (a "default" with no ~/.claude is only a
+	// placeholder), i.e. the ones whose usage is worth showing.
+	active []launcher.Account
+	// usage holds the last answer per account. It is kept when the screen is
+	// re-entered so the figures do not flash away while a refresh is under way.
+	usage map[string]launcher.AccountUsage
+}
+
+// usageMsg carries the result of one usage lookup for the launch screen.
+type usageMsg struct {
+	usage map[string]launcher.AccountUsage
+}
+
+// usageCmd looks up every active account's usage off the UI thread: the lookup
+// is network I/O and the launch screen must open instantly. Without any active
+// account there is nothing to ask.
+func (m model) usageCmd() tea.Cmd {
+	accts := m.ln.active
+	if len(accts) == 0 {
+		return nil
+	}
+	return func() tea.Msg {
+		// Bounded, so a dead network leaves "loading" for seconds, not forever.
+		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+		defer cancel()
+		return usageMsg{launcher.LookupUsage(ctx, accts)}
+	}
 }
 
 // launchedMsg reports a GUI app (VS Code, desktop) that was started.
@@ -176,9 +205,11 @@ type launchDoneMsg struct{ err error }
 
 func (m model) enterLaunch() model {
 	ln := launchState{missing: map[launcher.Target]error{}}
+	ln.usage = m.ln.usage
 	if infos, err := launcher.List(); err == nil {
 		for _, i := range infos {
 			ln.accounts = append(ln.accounts, i.Nick)
+			ln.active = append(ln.active, i.Account)
 		}
 	}
 	hasDefault := false
@@ -304,7 +335,7 @@ func (m model) handleAcctInputKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 		}
 		// The session list may have changed (renamed or deleted account).
-		return m, loadSessions(m.configDir)
+		return m, tea.Batch(loadSessions(m.configDir), m.usageCmd())
 	}
 	return m.routeToChild(msg)
 }
@@ -404,6 +435,7 @@ func (m model) launchView() string {
 		}
 	}
 	rows = append(rows, labelStyle.Render("account")+" "+strings.Join(accts, " "), "")
+	rows = append(rows, m.usageRows()...)
 
 	for i, e := range launcher.Entries {
 		label := e.Label
@@ -437,4 +469,52 @@ func (m model) launchView() string {
 		keyHint("←→", "account")+"    "+keyHint("↑↓", "choose")+"    "+keyHint("↵", "launch")+"    "+keyHint("esc", "back"),
 		keyHint("n", "new account")+"    "+keyHint("r", "rename")+"    "+keyHint("d", "delete"))
 	return cardStyle.Render(lipgloss.JoinVertical(lipgloss.Left, rows...))
+}
+
+// usageRows shows each active account's session (5h) and weekly (7d) usage and
+// when they reset, so the account to launch can be chosen by what it has left.
+// An account whose answer has not arrived yet says so; one that cannot be read
+// (not logged in, login expired, offline) says why on its own line.
+func (m model) usageRows() []string {
+	if len(m.ln.active) == 0 {
+		return nil
+	}
+	width := 0
+	for _, a := range m.ln.active {
+		if w := lipgloss.Width(launcher.DisplayName(a.Nick)); w > width {
+			width = w
+		}
+	}
+	rows := []string{labelStyle.Render("usage")}
+	for _, a := range m.ln.active {
+		name := launcher.DisplayName(a.Nick)
+		name += strings.Repeat(" ", width-lipgloss.Width(name))
+		u, ok := m.ln.usage[a.Nick]
+		var body string
+		switch {
+		case !ok:
+			body = dimStyle.Render("loading…")
+		case u.Err != nil:
+			body = warnStyle.Render(u.Err.Error())
+		default:
+			body = "5h " + percentStyle(u.Session).Render(u.Session.Summary()) +
+				dimStyle.Render("  |  ") +
+				"7d " + percentStyle(u.Week).Render(u.Week.Summary())
+		}
+		rows = append(rows, "  "+taglineStyle.Render(name)+"  "+body)
+	}
+	return append(rows, "")
+}
+
+// percentStyle colours a usage figure by how close the limit is.
+func percentStyle(w *launcher.Window) lipgloss.Style {
+	switch {
+	case w == nil:
+		return dimStyle
+	case w.Percent >= 90:
+		return errStyle
+	case w.Percent >= 70:
+		return warnStyle
+	}
+	return okStyle
 }

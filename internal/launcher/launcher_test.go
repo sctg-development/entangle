@@ -40,6 +40,8 @@ func TestValidName(t *testing.T) {
 
 func TestParseTarget(t *testing.T) {
 	want := map[string]Target{
+		"claude-cli": CLI, "claude-code": Code, "claude-desktop": Desktop, "Claude-Desktop": Desktop,
+		// Legacy names, still baked into Dock apps and shortcuts made by older versions.
 		"cli": CLI, "claude": CLI, "code": Code, "vscode": Code,
 		"desktop": Desktop, "app": Desktop, "VSCode": Code,
 	}

@@ -129,6 +129,16 @@
   select.cp { width: auto; padding: 4px 8px; font-size: 12px; }
   .copied { font-size: 12px; color: var(--ok); }
   .copied.bad { color: var(--bad); }
+  .usage { display: flex; flex-direction: column; gap: 8px; margin-bottom: 16px; }
+  .usage .urow { display: flex; gap: 14px; align-items: baseline; flex-wrap: wrap; font-size: 13px; }
+  .usage .uname { flex: 0 0 160px; font-weight: 600; }
+  .usage .ulim { display: flex; gap: 8px; align-items: center; min-width: 250px; }
+  .usage .ulim b { font-weight: 500; opacity: .7; }
+  .usage .bar { width: 64px; height: 6px; border-radius: 3px; background: var(--space-line); overflow: hidden; }
+  .usage .bar i { display: block; height: 100%; background: var(--ok); }
+  .usage .bar i.warn { background: var(--warn); }
+  .usage .bar i.bad { background: var(--bad); }
+  .usage .uerr { color: var(--warn); }
   .targets { display: flex; gap: 12px; flex-wrap: wrap; }
   .target { flex: 1 1 220px; border: 1px solid var(--space-line); border-radius: 8px; padding: 14px; }
   .target h3 { margin: 0 0 10px; font: 600 14px/1.2 var(--sans); }
@@ -352,6 +362,9 @@
       <div class="chips" id="launchAccts"></div>
     </div>
     <div class="body">
+      <!-- Each account's 5-hour / weekly usage and when it resets. Filled in
+           after the panel is shown, because the figures come over the network. -->
+      <div class="usage" id="usage" aria-live="polite"></div>
       <div class="targets" id="targets"></div>
       <div class="note hidden" id="launchMsg"></div>
       <div class="actions" id="acctManage" style="margin-top:14px">
@@ -556,6 +569,25 @@ async function loadLaunchers() {
            <pre class="install">${linkify(esc(t.help))}</pre>`}
     </div>`).join('');
   [...$('targets').querySelectorAll('button[data-t]')].forEach(b => { b.onclick = () => launch(b); });
+  loadUsage(); // not awaited: the panel is already usable
+}
+
+/* One line per account: its 5-hour and weekly usage, and when each resets. */
+async function loadUsage() {
+  const box = $('usage');
+  if (!box.children.length) box.innerHTML = '<span class="why">loading usage…</span>';
+  let d;
+  try { d = await (await fetch('/api/usage')).json(); } catch (_) { box.innerHTML = ''; return; }
+  const lim = (name, w) => {
+    if (!w) return `<span class="ulim"><b>${name}</b> -</span>`;
+    const p = Math.max(0, Math.min(100, w.percent));
+    const cls = w.percent >= 90 ? 'bad' : w.percent >= 70 ? 'warn' : '';
+    return `<span class="ulim"><b>${name}</b><span class="bar"><i class="${cls}" style="width:${p}%"></i></span>${esc(w.summary)}</span>`;
+  };
+  box.innerHTML = (d.usage || []).map(u => `
+    <div class="urow"><span class="uname">${esc(lab(u.account))}</span>${
+      u.error ? `<span class="uerr">${esc(u.error)}</span>`
+              : lim('5h', u.session) + lim('7d', u.week)}</div>`).join('');
 }
 
 /* ---- add, rename, delete an account ------------------------------------ */

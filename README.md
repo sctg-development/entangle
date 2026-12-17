@@ -292,18 +292,52 @@ Each account gets its own config directory (`~/.entangle/claude-accounts/<nick>/
 `CLAUDE_CONFIG_DIR`), so logins and sessions never mix. VS Code and the desktop app also get their own
 profile (`--user-data-dir`), which is what lets two accounts run side by side.
 
-`--claude-launch` and `--launch-claude` are the same option: use either one in every command below.
+Everything goes through one command, `entangle launch`. Its targets are `claude-cli`, `claude-code` (VS Code)
+and `claude-desktop`.
 
 ```bash
-entangle --claude-launch cli     --account work    # alias: claude
-entangle --claude-launch code    --account perso   # alias: vscode
-entangle --claude-launch desktop --account perso   # alias: app
-entangle --claude-launch cli --account work -- --resume   # after "--": passed to claude
+entangle launch claude-cli     --account work
+entangle launch claude-code    --account perso
+entangle launch claude-desktop --account perso
+entangle launch claude-cli --account work -- --resume   # after "--": passed to claude
 
-entangle --launch-claude                            # list accounts (default = ~/.claude)
-entangle --launch-claude --account work --send      # send its history to another computer
-entangle --launch-claude --account work --export    # or write it to a tarball (--out FILE)
+entangle launch --account-list                      # list accounts (default = ~/.claude); launches nothing
+entangle launch --account-list --usage              # ... with each account's usage and reset time
+entangle launch --account work --send               # send its history to another computer
+entangle launch --account work --export             # or write it to a tarball (--out FILE)
 ```
+
+> The first releases used `--claude-launch cli|code|desktop` and `--launch-claude`. They are no longer
+> documented but still work, so Dock apps and shortcuts made back then keep running; run
+> `entangle launch --dock` once to regenerate them with the new command.
+
+### Usage and reset time per account
+
+`--account-list --usage` adds, for each account, how much of its **5-hour session limit** and **weekly limit**
+is used and when each one resets:
+
+```
+ACCOUNT     LOGIN                SESSION (5H)                              WEEK (7D)                                  ...
+highcanfly  me@highcanfly.club   4% - resets in 4h41m (Fri 18 Dec 01:20)   10% - resets in 13h21m (Fri 18 Dec 10:00)
+work        me@example.org       login expired (open Claude for this ...   -
+```
+
+The cockpit (`l`) and the web page (*Launch Claude* panel) show the same figures **by default**, one line per
+existing account, filled in a moment after the screen opens.
+
+- The figures are the ones Claude itself shows. entangle reads each account's own login (macOS Keychain, or
+  `.credentials.json` in its config directory elsewhere) and asks `api.anthropic.com` for that account only.
+  The token goes nowhere else and is never stored or printed. On macOS the Keychain may ask once whether
+  `security` can read the item.
+- Logins are short-lived (a few hours) and only `claude` renews them, which a desktop-only account never does
+  by itself. So when a login has expired, entangle runs `claude -p /usage` for that account: `claude` renews its
+  own login and stores it where it keeps it, and the figures come back. `/usage` is answered by `claude` without
+  calling the model, so it uses none of the account's limits, and `--no-session-persistence` keeps it from
+  writing a session (it runs from the temp directory, which entangle hides). entangle never touches a refresh
+  token itself (they are single-use: spending one without storing the new pair would log the account out).
+  If `claude` is not installed, or cannot renew the login (the sign-in itself has ended), the account shows
+  **login expired**; run `claude auth login` for it.
+- Answers are cached for a minute, and one unreadable account never hides the others.
 
 ### Rename, add or delete an account
 
@@ -314,9 +348,9 @@ entangle --launch-claude --account work --export    # or write it to a tarball (
 | Delete | `--account NICK --delete` | `d` | *Delete…* |
 
 ```bash
-entangle --launch-claude --account work --rename job
-entangle --launch-claude --account job --delete                  # you must type: job
-entangle --launch-claude --account job --delete --confirm job    # same, for scripts
+entangle launch --account work --rename job
+entangle launch --account job --delete                  # you must type: job
+entangle launch --account job --delete --confirm job    # same, for scripts
 ```
 
 - Renaming moves the whole account (login, sessions, VS Code and desktop profiles) and recreates its Dock /
@@ -334,10 +368,10 @@ entangle --launch-claude --account job --delete --confirm job    # same, for scr
 ### Dock icons and Start-menu shortcuts
 
 ```bash
-entangle --launch-claude --dock            # every account (or --account NICK for one)
-entangle --launch-claude --dock --pin      # macOS: also add them to the Dock
-entangle --launch-claude --dock --remove
-entangle --launch-claude --menu            # the same choice as a terminal menu
+entangle launch --dock            # every account (or --account NICK for one)
+entangle launch --dock --pin      # macOS: also add them to the Dock
+entangle launch --dock --remove
+entangle launch --menu            # the same choice as a terminal menu
 ```
 
 - **macOS:** one app per account in `~/Applications/Entangle Claude/`, each with its own coloured icon.
@@ -352,7 +386,7 @@ entangle --launch-claude --menu            # the same choice as a terminal menu
 If Claude Code, VS Code or the Claude desktop app is not installed, entangle says so and prints the install
 steps for your system with the current download links, instead of a bare "not found". This holds on the command
 line, in the Dock and Start-menu launchers (shown as an alert), in the cockpit and in the web page, where a missing
-tool is flagged before you click it. `entangle --launch-claude` lists what is missing. Nothing is created for a
+tool is flagged before you click it. `entangle launch --account-list` lists what is missing. Nothing is created for a
 launch that cannot happen.
 
 ### Several accounts in the cockpit and the web page
@@ -364,10 +398,10 @@ together**, each tagged with its account.
 |---|---|---|
 | Show one account, or all | `a` | account chips above the list |
 | Copy a Claude session to another account | `m`, then pick the account | "Copy to account…" on the row |
-| Launch Claude CLI / VS Code / desktop | `l` (`←→` account, `↑↓` tool) | the *Launch Claude* panel |
+| Launch Claude CLI / VS Code / desktop, with each account's usage | `l` (`←→` account, `↑↓` tool) | the *Launch Claude* panel |
 
 Copying keeps the original, brings the sub-agent logs along, never replaces a session that is already in the
-destination, and never touches a login. Open the copy with `entangle --claude-launch cli --account NICK -- --resume`.
+destination, and never touches a login. Open the copy with `entangle launch claude-cli --account NICK -- --resume`.
 In the web page the CLI opens in a new terminal window. With a single account none of this appears, except launching.
 
 A new nickname is created on first launch (after a confirmation), then log in once with `/login`.

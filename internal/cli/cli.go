@@ -132,10 +132,12 @@ func dispatch(args []string) error {
 		printHelp()
 		return nil
 	}
-	if isLauncherArg(args[0]) {
+	if isLegacyLauncherArg(args[0]) {
 		return runLauncher(args)
 	}
 	switch args[0] {
+	case "launch":
+		return runLauncher(args[1:])
 	case "export":
 		return runExport(args[1:])
 	case "import":
@@ -171,7 +173,7 @@ func dispatch(args []string) error {
 		printHelp()
 		return nil
 	default:
-		return fmt.Errorf("unknown command %q (try: tui, sessions, send, send-file, receive, receive-file, share, export, import, import-perplexity)", args[0])
+		return fmt.Errorf("unknown command %q (try: tui, sessions, launch, send, send-file, receive, receive-file, share, export, import, import-perplexity)", args[0])
 	}
 }
 
@@ -193,12 +195,14 @@ func printHelp() {
 		"  entangle receive-file  <code> [--output NAME] [--yes] [--rendezvous URL] [--relay HOST] [--timeout D]\n" +
 		"  entangle update  [--check] [--yes]\n" +
 		"  entangle gui     [bundle] [--port N]\n" +
-		"  entangle --claude-launch cli|code|desktop --account NICK [-- tool args]\n" +
-		"  entangle --claude-launch [--account NICK] [--send | --export [--out FILE] | --dock [--pin] [--remove] | --menu]\n\n" +
-		"--claude-launch (same as --launch-claude) starts Claude (aliases: cli=claude, code=vscode,\n" +
-		"desktop=app) with its own config directory per account, so logins and sessions stay apart.\n" +
-		"Without a target it lists the accounts; with --send or --export it backs one up with its sessions (login excluded); with --dock\n" +
-		"it makes a Dock app (macOS) or Start-menu shortcuts (Windows) per account, to pick Desktop/CLI/VS Code.\n\n" +
+		"  entangle launch claude-cli|claude-code|claude-desktop --account NICK [-- tool args]\n" +
+		"  entangle launch --account-list [--usage] [--account NICK]\n" +
+		"  entangle launch [--account NICK] [--send | --export [--out FILE] | --dock [--pin] [--remove] | --menu]\n\n" +
+		"LAUNCH starts Claude (CLI, VS Code or the desktop app) with its own config directory per\n" +
+		"account, so logins and sessions stay apart. --account-list lists the accounts instead of\n" +
+		"launching; with --usage it adds each account's 5-hour and weekly usage and when they reset.\n" +
+		"--send or --export backs an account up with its sessions (login excluded); --dock makes a Dock\n" +
+		"app (macOS) or Start-menu shortcuts (Windows) per account, to pick Desktop/CLI/VS Code.\n\n" +
 		"SESSIONS, SHARE and SEND cover every coding agent on this machine by default -\n" +
 		"Claude Code, Codex, opencode, Kilo Code and Cline together. Paste an id from the list into SHARE\n" +
 		"or SEND and the right tool is worked out for you; --tool narrows the list when\n" +

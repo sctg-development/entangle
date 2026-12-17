@@ -83,6 +83,7 @@ func Serve(port int, bundle, version string) error {
 	mux.HandleFunc("/api/import", importHandler)
 	mux.HandleFunc("/api/launchers", launchersHandler)
 	mux.HandleFunc("/api/launch", launchHandler)
+	mux.HandleFunc("/api/usage", usageHandler)
 	mux.HandleFunc("/api/copy", copyHandler)
 	mux.HandleFunc("/api/account/new", accountNewHandler)
 	mux.HandleFunc("/api/account/rename", accountRenameHandler)
@@ -229,6 +230,57 @@ func launchersHandler(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]any{"accounts": accounts, "targets": targets, "labels": accountLabels(accounts)})
 }
 
+// usageHandler reports, for every account that exists, how much of its 5-hour
+// and weekly limits is used and when each resets. It is a separate request from
+// /api/launchers because it waits on the network: the launch panel must appear at
+// once and fill the figures in when they arrive. Accounts that cannot be read
+// (not logged in, login expired) carry an "error" in place of figures.
+func usageHandler(w http.ResponseWriter, r *http.Request) {
+	type window struct {
+		Percent  float64 `json:"percent"`
+		ResetsAt string  `json:"resets_at,omitempty"` // RFC 3339
+		Summary  string  `json:"summary"`             // "42% - resets in 3h12m (00:20)"
+	}
+	type row struct {
+		Account string  `json:"account"`
+		Session *window `json:"session,omitempty"`
+		Week    *window `json:"week,omitempty"`
+		Error   string  `json:"error,omitempty"`
+	}
+	conv := func(win *launcher.Window) *window {
+		if win == nil {
+			return nil
+		}
+		out := &window{Percent: win.Percent, Summary: win.Summary()}
+		if !win.ResetsAt.IsZero() {
+			out.ResetsAt = win.ResetsAt.Format(time.RFC3339)
+		}
+		return out
+	}
+	infos, err := launcher.List()
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	accts := make([]launcher.Account, 0, len(infos))
+	for _, i := range infos {
+		accts = append(accts, i.Account)
+	}
+	res := launcher.LookupUsage(r.Context(), accts)
+	rows := []row{}
+	for _, a := range accts {
+		u := res[a.Nick]
+		x := row{Account: a.Nick}
+		if u.Err != nil {
+			x.Error = u.Err.Error()
+		} else {
+			x.Session, x.Week = conv(u.Session), conv(u.Week)
+		}
+		rows = append(rows, x)
+	}
+	writeJSON(w, map[string]any{"usage": rows})
+}
+
 // accountLabels maps each account name to how people see it ("alias (name)"
 // when it has an alias). The name stays the identifier in every request.
 func accountLabels(nicks []string) map[string]string {
@@ -276,7 +328,7 @@ func launchHandler(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if t == launcher.CLI {
-		if err := launcher.OpenInTerminal([]string{"--claude-launch", "cli", "--account", a.Nick, "--yes"}); err != nil {
+		if err := launcher.OpenInTerminal([]string{"launch", "claude-cli", "--account", a.Nick, "--yes"}); err != nil {
 			writeErr(w, err)
 			return
 		}

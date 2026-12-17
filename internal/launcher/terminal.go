@@ -12,7 +12,7 @@ import (
 // CLICommand is the command line that starts the Claude CLI for an account, for
 // showing to a person who has to run it themselves.
 func CLICommand(nick string) string {
-	return fmt.Sprintf("entangle --claude-launch cli --account %s", nick)
+	return fmt.Sprintf("entangle launch claude-cli --account %s", nick)
 }
 
 // OpenInTerminal runs entangle with args in a new terminal window, for callers

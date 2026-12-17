@@ -872,6 +872,10 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
+	case usageMsg:
+		m.ln.usage = msg.usage
+		return m, nil
+
 	case launchDoneMsg:
 		m.ln.note, m.ln.noteErr = "Claude exited.", false
 		if msg.err != nil {
@@ -984,7 +988,8 @@ func (m model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.withContext = !m.withContext
 			return m, nil
 		case "l":
-			return m.enterLaunch(), nil
+			nm := m.enterLaunch()
+			return nm, nm.usageCmd()
 		case "a":
 			m.cycleAccount()
 			m.layout()

@@ -1,4 +1,4 @@
-// Dock launcher for one entangle Claude account. Built by `entangle --launch-claude --dock`.
+// Dock launcher for one entangle Claude account. Built by `entangle launch --dock`.
 // Click the icon: a menu pops up. Right-click it while running: the same menu in the Dock.
 import AppKit
 
@@ -112,7 +112,7 @@ if argv.count >= 5 && argv[1] == "--render-icon" {
 final class Delegate: NSObject, NSApplicationDelegate {
     let nick = (Bundle.main.object(forInfoDictionaryKey: "EntangleAccount") as? String) ?? ""
     let entangle = (Bundle.main.object(forInfoDictionaryKey: "EntangleBinary") as? String) ?? "entangle"
-    let targets = [("Claude Desktop", "desktop"), ("Claude CLI (Terminal)", "cli"), ("VS Code", "code")]
+    let targets = [("Claude Desktop", "claude-desktop"), ("Claude CLI (Terminal)", "claude-cli"), ("VS Code", "claude-code")]
 
     func buildMenu() -> NSMenu {
         let menu = NSMenu(title: nick)
@@ -146,11 +146,11 @@ final class Delegate: NSObject, NSApplicationDelegate {
 
     @objc func launch(_ sender: NSMenuItem) {
         guard let target = sender.representedObject as? String else { return }
-        if target == "cli" {
+        if target == "claude-cli" {
             // Terminal needs a script to run; a .command file opens in the user's terminal.
             let script = NSTemporaryDirectory() + "entangle-claude-\(nick).command"
             let q = entangle.replacingOccurrences(of: "'", with: "'\\''")
-            let body = "#!/bin/zsh -l\nexec '\(q)' --claude-launch cli --account '\(nick)' --yes\n"
+            let body = "#!/bin/zsh -l\nexec '\(q)' launch claude-cli --account '\(nick)' --yes\n"
             try? body.write(toFile: script, atomically: true, encoding: .utf8)
             try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script)
             NSWorkspace.shared.open(URL(fileURLWithPath: script))
@@ -158,7 +158,7 @@ final class Delegate: NSObject, NSApplicationDelegate {
         }
         let p = Process()
         p.executableURL = URL(fileURLWithPath: entangle)
-        p.arguments = ["--claude-launch", target, "--account", nick, "--yes"]
+        p.arguments = ["launch", target, "--account", nick, "--yes"]
         let err = Pipe()
         p.standardError = err
         p.terminationHandler = { proc in

@@ -192,14 +192,14 @@ Section "Install"
   System::Call 'user32::SendMessageTimeout(i 0xffff, i 0x1A, i 0, t "Environment", i 2, i 5000, *i .r0)'
 
   ; Start-menu entry that opens the Claude multi-account picker (pin it to the
-  ; taskbar). Per-account shortcuts are made later by: entangle --launch-claude --dock
+  ; taskbar). Per-account shortcuts are made later by: entangle launch --dock
   ${If} $MultiUser.InstallMode == "AllUsers"
     SetShellVarContext all
   ${Else}
     SetShellVarContext current
   ${EndIf}
   CreateDirectory "$SMPROGRAMS\Entangle Claude"
-  CreateShortCut "$SMPROGRAMS\Entangle Claude\Entangle Claude (choose).lnk" "$INSTDIR\entangle.exe" "--launch-claude --menu --alert" "$INSTDIR\entangle.exe" 0
+  CreateShortCut "$SMPROGRAMS\Entangle Claude\Entangle Claude (choose).lnk" "$INSTDIR\entangle.exe" "launch --menu --alert" "$INSTDIR\entangle.exe" 0
 
   ; Add/Remove Programs entry (HKLM or HKCU depending on install mode)
   WriteRegStr SHCTX "${UNINST_KEY}" "DisplayName" "${APPNAME}"

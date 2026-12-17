@@ -11,6 +11,7 @@ import (
 
 	"github.com/gowtham-sai-yadav/entangle/internal/agent"
 	"github.com/gowtham-sai-yadav/entangle/internal/claudedir"
+	"github.com/gowtham-sai-yadav/entangle/internal/launcher"
 	"github.com/gowtham-sai-yadav/entangle/internal/transfer"
 )
 
@@ -220,5 +221,41 @@ func TestLaunchScreenAddRenameDelete(t *testing.T) {
 	m = enter(t, typeText(t, m, "job"))
 	if _, err := os.Stat(filepath.Join(os.Getenv("ENTANGLE_ACCOUNTS_DIR"), "job")); err == nil {
 		t.Fatal("account still there after a typed confirmation")
+	}
+}
+
+// TestLaunchScreenShowsUsagePerActiveAccount: the screen lists every existing
+// account with its 5h / 7d usage and reset time, says "loading" until the answer
+// arrives, and gives the reason for an account that cannot be read.
+func TestLaunchScreenShowsUsagePerActiveAccount(t *testing.T) {
+	t.Setenv("ENTANGLE_ACCOUNTS_DIR", t.TempDir())
+	t.Setenv("HOME", t.TempDir())
+	if _, err := launcher.CreateEmpty("work"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := launcher.CreateEmpty("perso"); err != nil {
+		t.Fatal(err)
+	}
+	m := multiToolModel(t)
+	m = m.enterLaunch()
+	have := map[string]bool{}
+	for _, a := range m.ln.active {
+		have[a.Nick] = true
+	}
+	if !have["work"] || !have["perso"] {
+		t.Fatalf("active accounts = %v, want work and perso", have)
+	}
+	if v := plain(m.View()); !strings.Contains(v, "loading") {
+		t.Errorf("before the answer the screen should say so:\n%s", v)
+	}
+	mm, _ := m.Update(usageMsg{map[string]launcher.AccountUsage{
+		"work":  {Usage: launcher.Usage{Session: &launcher.Window{Percent: 42}, Week: &launcher.Window{Percent: 7}}},
+		"perso": {Err: launcher.ErrLoginExpired},
+	}})
+	v := plain(mm.(model).View())
+	for _, want := range []string{"usage", "work", "5h 42%", "7d 7%", "perso", "login expired"} {
+		if !strings.Contains(v, want) {
+			t.Errorf("launch screen is missing %q:\n%s", want, v)
+		}
 	}
 }

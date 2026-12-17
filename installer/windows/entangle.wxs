@@ -95,11 +95,11 @@
 
   <Fragment>
     <!-- Start-menu entry opening the Claude multi-account picker. Per-account
-         shortcuts are made later with the launch-claude option and dock flag of entangle -->
+         shortcuts are made later with the launch command and its dock flag of entangle -->
     <DirectoryRef Id="ClaudeMenuFolder">
       <Component Id="ClaudeMenuShortcut" Guid="5D2E7A94-3B18-4C6F-A0E1-7F4B9C2D8E36">
         <Shortcut Id="ClaudeMenuLnk" Name="Entangle Claude (choose)"
-                  Target="[APPLICATIONFOLDER]entangle.exe" Arguments="--launch-claude --menu --alert"
+                  Target="[APPLICATIONFOLDER]entangle.exe" Arguments="launch --menu --alert"
                   WorkingDirectory="APPLICATIONFOLDER" />
         <RemoveFolder Id="RemoveClaudeMenuFolder" On="uninstall" />
         <RegistryValue Root="HKCU" Key="Software\entangle" Name="ClaudeMenu" Type="integer" Value="1" KeyPath="yes" />

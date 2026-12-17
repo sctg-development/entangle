@@ -213,22 +213,29 @@ func inspect(a Account) Info {
 type Target string
 
 const (
-	CLI     Target = "cli"
-	Code    Target = "code"
-	Desktop Target = "desktop"
+	CLI     Target = "claude-cli"
+	Code    Target = "claude-code"
+	Desktop Target = "claude-desktop"
 )
 
-// ParseTarget accepts the canonical names and their aliases.
+// ParseTarget accepts the canonical names (claude-cli, claude-code,
+// claude-desktop).
+//
+// The short names of the first releases (cli, claude, code, vscode, desktop,
+// app) are still accepted, silently and without being advertised: the Dock apps
+// and Start-menu shortcuts that `entangle launch --dock` generated back then
+// have those names baked in, and they must keep working until the user
+// regenerates them.
 func ParseTarget(s string) (Target, error) {
 	switch strings.ToLower(s) {
-	case "cli", "claude":
+	case "claude-cli", "cli", "claude":
 		return CLI, nil
-	case "code", "vscode":
+	case "claude-code", "code", "vscode":
 		return Code, nil
-	case "desktop", "app":
+	case "claude-desktop", "desktop", "app":
 		return Desktop, nil
 	}
-	return "", fmt.Errorf("unknown launch target %q (use cli|claude, code|vscode, desktop|app)", s)
+	return "", fmt.Errorf("unknown launch target %q (use claude-cli, claude-code or claude-desktop)", s)
 }
 
 // Spec is a fully resolved command line, ready to run.
