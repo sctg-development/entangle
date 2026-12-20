@@ -229,6 +229,29 @@ screen, the web page's launch panel) comes from `launcher.LookupUsage`:
   one-minute cache keeps repeated screen openings off the network; the cockpit
   and the web page fetch after drawing, so opening them never waits on it.
 
+## Saving a session when a launched Claude exits
+
+When the Claude CLI started by `entangle launch` (from the cockpit's launch
+screen, or from the web page, which opens `entangle launch claude-cli` in a
+terminal window) exits, entangle offers to copy the session it just recorded
+into `<project>/.private.session/`.
+
+- **Which session?** Claude is not asked. The launcher remembers the start time
+  and the working directory, then `launcher.SessionsSince` lists the account's
+  sessions of that project modified since. Resuming an old conversation counts,
+  because it appends to the transcript. Sessions with an unknown project path
+  are skipped rather than guessed.
+- **What is saved?** The transcript and its sub-agent folder, copied as they
+  are, not scrubbed: unlike `share`/`send`, this never leaves the machine.
+  Saving the same session again replaces the earlier copy.
+- **Why a `.gitignore` inside?** A conversation may contain pasted secrets. The
+  folder writes its own `.gitignore` (`*`, created once, never overwritten) so
+  that `git add .` cannot publish it, without editing the project's own files.
+- **Where it is asked.** CLI: after the process exits, only when stdin and
+  stdout are terminals, and also after a crash. Cockpit: a "Save this session?"
+  screen (`modeSaveSession`). VS Code and the desktop app are not covered: they
+  return as soon as the app is up, so entangle cannot know when they close.
+
 ## Testing
 
 - **Unit tests** cover the parts that must be correct regardless of environment:

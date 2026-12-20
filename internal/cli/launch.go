@@ -16,6 +16,8 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"golang.org/x/term"
+
 	"github.com/gowtham-sai-yadav/entangle/internal/exporter"
 	"github.com/gowtham-sai-yadav/entangle/internal/handoff"
 	"github.com/gowtham-sai-yadav/entangle/internal/launcher"
@@ -393,14 +395,57 @@ func launchAccount(targetName, nick string, extra []string, yes bool) error {
 		for range sig {
 		}
 	}()
-	if err := cmd.Run(); err != nil {
+	// Remembered before the start: after the exit they tell which sessions this
+	// run produced and which project they belong to.
+	started := time.Now()
+	projectDir, _ := os.Getwd()
+	runErr := cmd.Run()
+	// Asked even when Claude failed: a crash is precisely when a person wants
+	// the conversation kept.
+	offerToSaveSessions(a, projectDir, started)
+	if runErr != nil {
 		var ee *exec.ExitError
-		if errors.As(err, &ee) {
+		if errors.As(runErr, &ee) {
 			os.Exit(ee.ExitCode())
 		}
-		return err
+		return runErr
 	}
 	return nil
+}
+
+// offerToSaveSessions runs once Claude has exited. It finds the sessions that
+// run touched in projectDir and offers to copy them into
+// <projectDir>/.private.session/.
+//
+// It stays silent when there is nobody to ask (output or input is not a
+// terminal, e.g. a script) and when nothing was recorded. Failures are reported
+// but never change the exit status of the launch: the save is a courtesy.
+func offerToSaveSessions(a launcher.Account, projectDir string, since time.Time) {
+	if projectDir == "" || !isTerminal() || !term.IsTerminal(int(os.Stdin.Fd())) {
+		return
+	}
+	sessions, err := launcher.SessionsSince(a, projectDir, since)
+	if err != nil || len(sessions) == 0 {
+		return
+	}
+	fmt.Println()
+	fmt.Printf("Claude recorded %d session(s) in this project:\n", len(sessions))
+	for _, s := range sessions {
+		fmt.Println("  " + launcher.DescribeSession(s))
+	}
+	fmt.Printf("They are kept, unscrubbed, in %s (it ignores itself in git).\n",
+		filepath.Join(projectDir, launcher.PrivateSessionDir))
+	if !confirm("Save them there?") {
+		return
+	}
+	for _, s := range sessions {
+		dst, err := launcher.SaveSession(s, projectDir)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Could not save %s: %v\n", s.ShortID(), err)
+			continue
+		}
+		fmt.Println("Saved " + dst)
+	}
 }
 
 func exportAccount(a launcher.Account, out string) error {

@@ -300,6 +300,8 @@ entangle launch claude-cli     --account work
 entangle launch claude-code    --account perso
 entangle launch claude-desktop --account perso
 entangle launch claude-cli --account work -- --resume   # after "--": passed to claude
+# When a claude-cli started this way exits (also from the cockpit or the web page), entangle offers
+# to save the session(s) of that run in ./.private.session/ (unscrubbed, git-ignored by itself).
 
 entangle launch --account-list                      # list accounts (default = ~/.claude); launches nothing
 entangle launch --account-list --usage              # ... with each account's usage and reset time

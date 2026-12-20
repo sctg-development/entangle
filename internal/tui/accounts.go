@@ -3,6 +3,8 @@ package tui
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -11,6 +13,7 @@ import (
 
 	"github.com/gowtham-sai-yadav/entangle/internal/agent"
 	"github.com/gowtham-sai-yadav/entangle/internal/agent/claudecode"
+	"github.com/gowtham-sai-yadav/entangle/internal/claudedir"
 	"github.com/gowtham-sai-yadav/entangle/internal/launcher"
 )
 
@@ -171,6 +174,14 @@ type launchState struct {
 	// usage holds the last answer per account. It is kept when the screen is
 	// re-entered so the figures do not flash away while a refresh is under way.
 	usage map[string]launcher.AccountUsage
+
+	// What the Claude CLI that currently owns the terminal started with, so that
+	// when it exits we can offer to save the sessions it recorded.
+	runAcct    launcher.Account
+	runStarted time.Time
+	runDir     string
+	// toSave are those sessions, shown on the "save?" screen.
+	toSave []claudedir.Session
 }
 
 // usageMsg carries the result of one usage lookup for the launch screen.
@@ -402,6 +413,9 @@ func (m model) launchSelected() (tea.Model, tea.Cmd) {
 	cmd := spec.Cmd()
 	if spec.Foreground {
 		// The CLI needs the terminal: hand it over and come back here on exit.
+		// ExecProcess leaves the working directory alone, so it is the project.
+		m.ln.runAcct, m.ln.runStarted = a, time.Now()
+		m.ln.runDir, _ = os.Getwd()
 		return m, tea.ExecProcess(cmd, func(err error) tea.Msg { return launchDoneMsg{err} })
 	}
 	label := e.Label
@@ -412,6 +426,60 @@ func (m model) launchSelected() (tea.Model, tea.Cmd) {
 		go func() { _ = cmd.Wait() }() // reap it; a GUI app outlives this call
 		return launchedMsg{label: label, nick: nick}
 	}
+}
+
+// offerSave runs when the launched CLI has exited. If it recorded sessions in
+// the project, the "save?" screen opens; otherwise the launch screen stays.
+func (m model) offerSave() model {
+	if m.ln.runDir == "" {
+		return m
+	}
+	sessions, err := launcher.SessionsSince(m.ln.runAcct, m.ln.runDir, m.ln.runStarted)
+	if err != nil || len(sessions) == 0 {
+		return m
+	}
+	m.ln.toSave = sessions
+	m.mode = modeSaveSession
+	return m
+}
+
+// handleSaveSessionKey answers the "save the session?" question: y or enter
+// saves, anything that means "no" (n, esc, q) goes back to the launch screen.
+func (m model) handleSaveSessionKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "y", "Y", "enter":
+		saved, failed := 0, ""
+		for _, s := range m.ln.toSave {
+			if _, err := launcher.SaveSession(s, m.ln.runDir); err != nil {
+				failed = fmt.Sprintf("Could not save %s: %v", s.ShortID(), err)
+				continue
+			}
+			saved++
+		}
+		m.mode = modeLaunch
+		m.ln.toSave = nil
+		m.ln.note, m.ln.noteErr = fmt.Sprintf("Saved %d session(s) in %s.", saved,
+			filepath.Join(m.ln.runDir, launcher.PrivateSessionDir)), false
+		if failed != "" {
+			m.ln.note, m.ln.noteErr = failed, true
+		}
+	case "n", "N", "esc", "q":
+		m.mode = modeLaunch
+		m.ln.toSave = nil
+	}
+	return m, nil
+}
+
+func (m model) saveSessionView() string {
+	rows := []string{accentStyle.Bold(true).Render("Save this session?"), "",
+		dimStyle.Render(fmt.Sprintf("Claude recorded %d session(s) in %s:", len(m.ln.toSave), m.ln.runDir)), ""}
+	for _, s := range m.ln.toSave {
+		rows = append(rows, "  "+launcher.DescribeSession(s))
+	}
+	rows = append(rows, "",
+		mutedStyle.Render("Copied as they are into "+launcher.PrivateSessionDir+"/ (it ignores itself in git)."), "",
+		keyHint("y", "save")+"    "+keyHint("n", "skip"))
+	return cardStyle.Render(lipgloss.JoinVertical(lipgloss.Left, rows...))
 }
 
 func firstLine(s string) string {

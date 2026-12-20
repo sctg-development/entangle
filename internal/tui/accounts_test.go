@@ -259,3 +259,32 @@ func TestLaunchScreenShowsUsagePerActiveAccount(t *testing.T) {
 		}
 	}
 }
+
+// The "save?" screen: y copies the session into <project>/.private.session/,
+// n leaves the project untouched, and both return to the launch screen.
+func TestSaveSessionScreenSavesOnYesAndNotOnNo(t *testing.T) {
+	src := filepath.Join(t.TempDir(), "s1.jsonl")
+	if err := os.WriteFile(src, []byte(`{"type":"user"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sess := claudedir.Session{ID: "s1", File: src}
+
+	for _, tc := range []struct {
+		key   string
+		saved bool
+	}{{"y", true}, {"n", false}} {
+		project := t.TempDir()
+		m := model{mode: modeSaveSession}
+		m.ln.runDir, m.ln.toSave = project, []claudedir.Session{sess}
+
+		out, _ := m.handleSaveSessionKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(tc.key)})
+		got := out.(model)
+		if got.mode != modeLaunch {
+			t.Errorf("key %q: mode = %v, want back on the launch screen", tc.key, got.mode)
+		}
+		_, err := os.Stat(filepath.Join(project, launcher.PrivateSessionDir, "s1.jsonl"))
+		if (err == nil) != tc.saved {
+			t.Errorf("key %q: saved = %v, want %v", tc.key, err == nil, tc.saved)
+		}
+	}
+}

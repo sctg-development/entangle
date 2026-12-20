@@ -86,24 +86,25 @@ var (
 type mode int
 
 const (
-	modeList       mode = iota // home: banner + session list
-	modeConfirm                // preview a session before send/share
-	modeSend                   // streaming a session over a wormhole
-	modeRecvCode               // typing the code to receive
-	modeReceive                // pulling + importing an incoming session
-	modeInputPath              // typing a bundle path to import
-	modeBusy                   // export / import-from-file / update working
-	modeUpdate                 // an update is available; confirm install
-	modeResult                 // a finished operation's summary (any key = back)
-	modeHelp                   // full explanation of every key (any key = back)
-	modePxPath                 // typing the path to a Perplexity data export
-	modePxTarget               // choosing which tool to import that history into
-	modePxSelect               // choosing which Perplexity conversations to import
-	modePxAssist               // picking an imported conversation to teleport to claude.ai
-	modeCopy                   // choosing the account to copy a Claude session into
-	modeLaunch                 // launching Claude CLI / VS Code / desktop for an account
-	modeAcctName               // typing the name of a new account, or the new name of one being renamed
-	modeAcctDelete             // typing an account's name to confirm deleting it
+	modeList        mode = iota // home: banner + session list
+	modeConfirm                 // preview a session before send/share
+	modeSend                    // streaming a session over a wormhole
+	modeRecvCode                // typing the code to receive
+	modeReceive                 // pulling + importing an incoming session
+	modeInputPath               // typing a bundle path to import
+	modeBusy                    // export / import-from-file / update working
+	modeUpdate                  // an update is available; confirm install
+	modeResult                  // a finished operation's summary (any key = back)
+	modeHelp                    // full explanation of every key (any key = back)
+	modePxPath                  // typing the path to a Perplexity data export
+	modePxTarget                // choosing which tool to import that history into
+	modePxSelect                // choosing which Perplexity conversations to import
+	modePxAssist                // picking an imported conversation to teleport to claude.ai
+	modeCopy                    // choosing the account to copy a Claude session into
+	modeLaunch                  // launching Claude CLI / VS Code / desktop for an account
+	modeAcctName                // typing the name of a new account, or the new name of one being renamed
+	modeAcctDelete              // typing an account's name to confirm deleting it
+	modeSaveSession             // after a launched Claude CLI exits: save its session(s) in .private.session/?
 )
 
 // ---- session list item ----------------------------------------------------
@@ -881,7 +882,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.err != nil {
 			m.ln.note, m.ln.noteErr = "Claude exited with an error: "+msg.err.Error(), true
 		}
-		return m, nil
+		return m.offerSave(), nil
 
 	case preppedMsg:
 		if msg.err != nil {
@@ -1060,6 +1061,9 @@ func (m model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	case modeAcctName, modeAcctDelete:
 		return m.handleAcctInputKey(msg)
+
+	case modeSaveSession:
+		return m.handleSaveSessionKey(msg)
 
 	case modePxSelect:
 		return m.handleSelectKey(msg)
@@ -1338,6 +1342,8 @@ func (m model) View() string {
 		return m.centered(m.launchView())
 	case modeAcctName, modeAcctDelete:
 		return m.centered(m.acctInputView())
+	case modeSaveSession:
+		return m.centered(m.saveSessionView())
 	case modeBusy:
 		return m.centered(m.busyView())
 	case modeUpdate:
