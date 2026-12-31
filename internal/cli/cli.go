@@ -29,6 +29,7 @@ import (
 	"github.com/gowtham-sai-yadav/entangle/internal/exporter"
 	"github.com/gowtham-sai-yadav/entangle/internal/handoff"
 	"github.com/gowtham-sai-yadav/entangle/internal/importer"
+	"github.com/gowtham-sai-yadav/entangle/internal/launcher"
 	"github.com/gowtham-sai-yadav/entangle/internal/manifest"
 	"github.com/gowtham-sai-yadav/entangle/internal/paths"
 	"github.com/gowtham-sai-yadav/entangle/internal/transfer"
@@ -187,9 +188,9 @@ func printHelp() {
 		"  entangle import-perplexity <export.zip> [--to claude|kilo|opencode] [--project DIR] [--match TEXT] [--limit N] [--list] [--dry-run] [--teleport] [--remove] [--yes]\n" +
 		"  entangle inspect <bundle>\n" +
 		"  entangle verify  [--config-dir DIR]\n" +
-		"  entangle sessions [--tool all|claude-code|codex|opencode|kilo|cline] [--project P] [--config-dir DIR] [--json]\n" +
-		"  entangle share   <session-id-prefix | --last> [--tool T] [--project P] [--out FILE] [--with-context] [--no-redact] [--yes]\n" +
-		"  entangle send    <session-id-prefix | --last> [--tool T] [--project P] [--with-context] [--no-redact] [--yes]\n" +
+		"  entangle sessions [--tool all|claude-code|codex|opencode|kilo|cline] [--project P] [--account NICK] [--config-dir DIR] [--json]\n" +
+		"  entangle share   <session-id-prefix | --last> [--tool T] [--project P] [--account NICK] [--out FILE] [--with-context] [--no-redact] [--yes]\n" +
+		"  entangle send    <session-id-prefix | --last> [--tool T] [--project P] [--account NICK] [--with-context] [--no-redact] [--yes]\n" +
 		"  entangle send-file  <file> [--output NAME] [--rendezvous URL] [--relay HOST] [--code-words N] [--timeout D]\n" +
 		"  entangle receive <code> [--config-dir DIR] [--map OLD=NEW]... [--yes]\n" +
 		"  entangle receive-file  <code> [--output NAME] [--yes] [--rendezvous URL] [--relay HOST] [--timeout D]\n" +
@@ -367,6 +368,9 @@ type SessionJSON struct {
 	Modified  string `json:"modified"`
 	SizeBytes int64  `json:"sizeBytes"`
 	Title     string `json:"title"`
+	// Account is the Claude account holding the session. It is omitted on
+	// machines with a single account and for other tools.
+	Account string `json:"account,omitempty"`
 }
 
 func runSessions(args []string) error {
@@ -375,6 +379,7 @@ func runSessions(args []string) error {
 	project := fs.String("project", "", "only sessions whose project path or folder contains this")
 	asJSON := fs.Bool("json", false, "output the session list as JSON (for tooling, e.g. the editor extension)")
 	tool := fs.String("tool", "", toolFlagUsage("list"))
+	account := fs.String("account", "", accountFlagUsage)
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -387,6 +392,9 @@ func runSessions(args []string) error {
 	}
 	agent.SortSessions(sessions)
 	sessions = filterSessions(sessions, *project)
+	if sessions, err = filterAccount(sessions, *account); err != nil {
+		return err
+	}
 
 	if *asJSON {
 		list := make([]SessionJSON, 0, len(sessions))
@@ -395,6 +403,7 @@ func runSessions(args []string) error {
 				Provider: string(s.Provider),
 				ID:       s.ID, ShortID: s.ShortID, Project: s.ProjectPath, Folder: s.GroupKey,
 				Messages: s.Messages, Modified: s.ModTime.Format(time.RFC3339), SizeBytes: s.Size, Title: s.Title,
+				Account: s.Account,
 			})
 		}
 		b, err := json.MarshalIndent(list, "", "  ")
@@ -411,12 +420,20 @@ func runSessions(args []string) error {
 	}
 	// The TOOL column appears only when more than one tool is in play, so someone
 	// using a single tool sees exactly the table they saw before.
+	// The ACCOUNT column follows the same rule as TOOL: it is only there when
+	// there is something to tell apart.
+	accounts := false
+	for _, s := range sessions {
+		accounts = accounts || s.Account != ""
+	}
 	tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
 	if multi {
-		fmt.Fprintln(tw, "TOOL\tID\tLAST ACTIVE\tMSGS\tPROJECT\tTITLE")
-	} else {
-		fmt.Fprintln(tw, "ID\tLAST ACTIVE\tMSGS\tPROJECT\tTITLE")
+		fmt.Fprint(tw, "TOOL\t")
 	}
+	if accounts {
+		fmt.Fprint(tw, "ACCOUNT\t")
+	}
+	fmt.Fprintln(tw, "ID\tLAST ACTIVE\tMSGS\tPROJECT\tTITLE")
 	for _, s := range sessions {
 		proj := elideLeft(s.ProjectPath, projectColWidth)
 		if proj == "" {
@@ -424,6 +441,9 @@ func runSessions(args []string) error {
 		}
 		if multi {
 			fmt.Fprintf(tw, "%s\t", s.Provider)
+		}
+		if accounts {
+			fmt.Fprintf(tw, "%s\t", s.Account)
 		}
 		fmt.Fprintf(tw, "%s\t%s\t%d\t%s\t%s\n",
 			s.ShortID, s.ModTime.Format("2006-01-02 15:04"), s.Messages, proj, s.Title)
@@ -541,56 +561,133 @@ func toolSelection(tool, configDir string) string {
 	return toolAll
 }
 
-// resolveTool decides which tool owns the session the user named.
+// accountFlagUsage is the help text of --account, shared by sessions, share and send.
+const accountFlagUsage = "only this Claude account (see `entangle launch --account-list`)"
+
+// claudeTarget says which session the Claude exporter has to pack and from where.
+// Its fields mirror the exporter.ShareOptions ones they are copied into.
+type claudeTarget struct {
+	ConfigDir     string
+	SessionPrefix string
+	Project       string
+	Last          bool
+}
+
+// resolveTool decides which tool owns the session the user named and, for a
+// Claude Code session, which account holds it.
 //
-// An explicit --tool is taken at its word. Otherwise the id is looked up across
-// every installed tool, so `entangle share <id>` works with an id copied out of a
-// listing without the user having to know, or type, which agent produced it.
-func resolveTool(tool, configDir, prefix, project string, last bool) (string, error) {
-	if tool != toolAll {
-		return tool, nil
+// An explicit --tool is taken at its word for other tools. Otherwise the id is
+// looked up across every installed tool and Claude account, so
+// `entangle share <id>` works with an id copied out of a listing without the
+// user having to say which agent or account produced it.
+//
+// The returned target is only meaningful when the owner is Claude Code. With
+// --config-dir it repeats the user's own arguments, because naming a directory
+// already says where to look. An error means nothing, or more than one session,
+// matched.
+func resolveTool(tool, configDir, prefix, project, account string, last bool) (string, claudeTarget, error) {
+	asTyped := claudeTarget{ConfigDir: configDir, SessionPrefix: prefix, Project: project, Last: last}
+	claude := tool == toolAll || tool == string(agent.ClaudeCode)
+	if account != "" && (!claude || configDir != "") {
+		return "", asTyped, fmt.Errorf("--account selects a Claude Code account; it cannot be combined with another --tool or with --config-dir")
 	}
-	sessions, _, err := listFor(toolAll, configDir)
+	if !claude || configDir != "" {
+		if tool == toolAll {
+			// Keeps the explanation listFor gives for this contradiction.
+			_, _, err := listFor(tool, configDir)
+			return "", asTyped, err
+		}
+		return tool, asTyped, nil
+	}
+
+	sessions, _, err := listFor(tool, "")
 	if err != nil {
-		return "", err
+		return "", asTyped, err
 	}
 	agent.SortSessions(sessions)
 	sessions = filterSessions(sessions, project)
-	s, err := pickSession(sessions, prefix, last, "")
-	if err != nil {
-		return "", err
+	if sessions, err = filterAccount(sessions, account); err != nil {
+		return "", asTyped, err
 	}
-	return string(s.Provider), nil
+	name := ""
+	if tool != toolAll {
+		name = displayNameOf(tool)
+	}
+	s, err := pickSession(sessions, prefix, last, name)
+	if err != nil {
+		return "", asTyped, err
+	}
+	if s.Provider != agent.ClaudeCode {
+		return string(s.Provider), asTyped, nil
+	}
+
+	dir := s.AccountDir
+	// The default account keeps .claude.json beside ~/.claude, not inside it, so
+	// naming its directory would look for that file in the wrong place. An
+	// inherited CLAUDE_CONFIG_DIR is the exception: "" would then follow it.
+	if s.Account == launcher.DefaultAccount && os.Getenv("CLAUDE_CONFIG_DIR") == "" {
+		dir = ""
+	}
+	// The full id and folder pin down the session picked above; --last must not
+	// be passed on, it would mean "latest of this one account".
+	return string(s.Provider), claudeTarget{ConfigDir: dir, SessionPrefix: s.ID, Project: s.GroupKey}, nil
+}
+
+// filterAccount keeps the sessions of one Claude account, given by nickname or
+// alias. An empty name keeps everything; an unknown account is an error so that
+// a typo is not reported as an empty account.
+func filterAccount(in []agent.Session, name string) ([]agent.Session, error) {
+	if name == "" {
+		return in, nil
+	}
+	a, err := launcher.Lookup(name)
+	if err != nil {
+		return nil, err
+	}
+	if !a.Exists {
+		return nil, fmt.Errorf("no Claude account named %q (see `entangle launch --account-list`)", name)
+	}
+	var out []agent.Session
+	for _, s := range in {
+		// On a one-account machine sessions carry no account name: they all
+		// belong to the default one.
+		untagged := s.Account == "" && a.Nick == launcher.DefaultAccount
+		if s.Provider == agent.ClaudeCode && (s.Account == a.Nick || untagged) {
+			out = append(out, s)
+		}
+	}
+	return out, nil
 }
 
 // listFor gathers sessions for a --tool selection. multi reports whether more than
 // one tool could contribute, which decides whether the table shows a TOOL column.
 func listFor(tool, configDir string) (sessions []agent.Session, multi bool, err error) {
+	// Without --config-dir, sweep every Claude account exactly as the cockpit
+	// does, so the two never disagree about which sessions exist.
+	if configDir == "" {
+		inv := launcher.ScanAll("")
+		for _, p := range inv.Problems {
+			// One unreadable tool must not hide the others.
+			fmt.Fprintf(os.Stderr, "warning: could not list sessions: %s\n", p)
+		}
+		for _, s := range inv.Sessions {
+			if tool == toolAll || string(s.Provider) == tool {
+				sessions = append(sessions, s)
+			}
+		}
+		if tool == toolAll {
+			return sessions, len(inv.Present) > 1, nil
+		}
+		if len(sessions) == 0 {
+			// Keep the specific message for an unknown or uninstalled tool.
+			_, err = agent.Resolve(agent.ID(tool), "")
+		}
+		return sessions, false, err
+	}
 	if tool == "all" {
 		// --config-dir overrides one tool's location, so pairing it with "all"
 		// has no coherent meaning. Refuse rather than silently apply it to one.
-		if configDir != "" {
-			return nil, false, fmt.Errorf("--config-dir applies to a single tool; use it with --tool <name>")
-		}
-		bounds := agent.Installed("")
-		if len(bounds) == 0 {
-			return nil, false, nil
-		}
-		for _, b := range bounds {
-			s, lerr := b.Provider.ListSessions(b.Roots)
-			if lerr != nil {
-				// One unreadable tool must not hide the others.
-				fmt.Fprintf(os.Stderr, "warning: could not list %s sessions: %v\n", b.Provider.DisplayName(), lerr)
-				continue
-			}
-			sessions = append(sessions, s...)
-		}
-		// Each provider numbered its own sessions in isolation, so two tools can
-		// hand back the same handle. Re-derive them over the joined list: a handle
-		// printed here is one the user pastes straight back into `share`, so it has
-		// to be unique across everything shown, not just within one tool.
-		agent.AssignShortIDs(sessions, agent.ShortIDMin)
-		return sessions, len(bounds) > 1, nil
+		return nil, false, fmt.Errorf("--config-dir applies to a single tool; use it with --tool <name>")
 	}
 
 	bound, err := agent.Resolve(agent.ID(tool), configDir)
@@ -628,6 +725,7 @@ func runShare(args []string) error {
 	noRedact := fs.Bool("no-redact", false, "do NOT scrub secrets before packing (not recommended)")
 	yes := fs.Bool("yes", false, "skip the confirmation prompt")
 	tool := fs.String("tool", "", toolFlagUsage("share from"))
+	account := fs.String("account", "", accountFlagUsage)
 	pos, err := parseInterleaved(fs, args)
 	if err != nil {
 		return err
@@ -640,7 +738,7 @@ func runShare(args []string) error {
 		return fmt.Errorf("usage: entangle share <session-id-prefix | --last>")
 	}
 
-	owner, err := resolveTool(toolSelection(*tool, *cfg), *cfg, prefix, *project, *last)
+	owner, target, err := resolveTool(toolSelection(*tool, *cfg), *cfg, prefix, *project, *account, *last)
 	if err != nil {
 		return err
 	}
@@ -649,12 +747,12 @@ func runShare(args []string) error {
 	// released binary reads, so it is deliberately left alone.
 	if agent.ID(owner) == agent.ClaudeCode {
 		return exporter.RunShare(exporter.ShareOptions{
-			ConfigDir:     *cfg,
+			ConfigDir:     target.ConfigDir,
 			Version:       Version(),
 			Out:           *out,
-			SessionPrefix: prefix,
-			Project:       *project,
-			Last:          *last,
+			SessionPrefix: target.SessionPrefix,
+			Project:       target.Project,
+			Last:          target.Last,
 			WithContext:   *withContext,
 			Redact:        !*noRedact,
 			AssumeYes:     *yes,
@@ -759,6 +857,19 @@ func pickSession(sessions []agent.Session, prefix string, last bool, toolName st
 		}
 	}
 	if sameID {
+		// A conversation copied between accounts has one id in each of them.
+		var accounts []string
+		seen := map[string]bool{}
+		for _, h := range hits {
+			if h.Account != "" && !seen[h.Account] {
+				seen[h.Account] = true
+				accounts = append(accounts, h.Account)
+			}
+		}
+		if len(accounts) > 1 {
+			return agent.Session{}, fmt.Errorf("id %s exists in %d accounts (%s); pick one with --account NICK",
+				hits[0].ShortID, len(accounts), strings.Join(accounts, ", "))
+		}
 		var where []string
 		for _, h := range hits {
 			p := h.ProjectPath
@@ -862,6 +973,7 @@ func runSend(args []string) error {
 	wordlistFlag := fs.String("wordlist", envOr("ENTANGLE_WORDLIST", ""), "wordlist to use: en, fr, de, es, it, pt, or path to custom wordlist file")
 	timeout := fs.Duration("timeout", 15*time.Minute, "give up if the peer does not connect within this time")
 	tool := fs.String("tool", "", toolFlagUsage("send from"))
+	account := fs.String("account", "", accountFlagUsage)
 	pos, err := parseInterleaved(fs, args)
 	if err != nil {
 		return err
@@ -874,7 +986,7 @@ func runSend(args []string) error {
 		return fmt.Errorf("usage: entangle send <session-id-prefix | --last>")
 	}
 
-	owner, err := resolveTool(toolSelection(*tool, *cfg), *cfg, prefix, *project, *last)
+	owner, target, err := resolveTool(toolSelection(*tool, *cfg), *cfg, prefix, *project, *account, *last)
 	if err != nil {
 		return err
 	}
@@ -887,11 +999,11 @@ func runSend(args []string) error {
 	)
 	if agent.ID(owner) == agent.ClaudeCode {
 		b, perr := exporter.PrepareShare(exporter.ShareOptions{
-			ConfigDir:     *cfg,
+			ConfigDir:     target.ConfigDir,
 			Version:       Version(),
-			SessionPrefix: prefix,
-			Project:       *project,
-			Last:          *last,
+			SessionPrefix: target.SessionPrefix,
+			Project:       target.Project,
+			Last:          target.Last,
 			WithContext:   *withContext,
 			Redact:        !*noRedact,
 		})

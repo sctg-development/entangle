@@ -105,6 +105,7 @@ const (
 	modeAcctName                // typing the name of a new account, or the new name of one being renamed
 	modeAcctDelete              // typing an account's name to confirm deleting it
 	modeSaveSession             // after a launched Claude CLI exits: save its session(s) in .private.session/?
+	modeOpen                    // picking the account that resumes a session
 )
 
 // ---- session list item ----------------------------------------------------
@@ -191,6 +192,9 @@ type model struct {
 	cpSession agent.Session
 	cpTargets []agent.Account
 	cpCursor  int
+
+	// opSession is the session the "open with account" picker is about.
+	opSession agent.Session
 
 	// launch screen
 	ln launchState
@@ -392,6 +396,21 @@ func loadSessions(configDir string) tea.Cmd {
 	}
 }
 
+// startPrepare moves to the busy screen and packs s in the background.
+//
+// Packing reads the whole transcript and scrubs it for secrets, which takes
+// minutes for a session of several hundred megabytes. Without a visible busy
+// state the key looks dead, and pressing it again starts a second copy of the
+// same memory-hungry job; the busy screen ignores those keys.
+//
+// It returns the updated model and the command that does the work; the result
+// arrives as a preppedMsg.
+func (m model) startPrepare(s agent.Session) (tea.Model, tea.Cmd) {
+	nm := m.enterBusy(fmt.Sprintf("Preparing %s (%s): reading and masking secrets…\nLarge sessions take minutes. Ctrl-C quits.",
+		s.ShortID, exporter.HumanSize(s.Size)))
+	return nm, tea.Batch(prepareShare(nm, s), nm.spinner.Tick)
+}
+
 // prepareShare captures the selected session in memory, using whichever path
 // belongs to its tool. Claude Code keeps its original exporter, whose bundle
 // layout every released binary reads; every other tool goes through agentshare.
@@ -409,8 +428,11 @@ func prepareShare(m model, s agent.Session) tea.Cmd {
 				ConfigDir:     configDir,
 				Version:       version,
 				SessionPrefix: s.ID,
-				WithContext:   withContext,
-				Redact:        true,
+				// The same conversation id can exist under two projects
+				// (resumed from another folder): name the one that was picked.
+				Project:     s.GroupKey,
+				WithContext: withContext,
+				Redact:      true,
 			})
 			if err != nil {
 				return preppedMsg{err: err}
@@ -882,7 +904,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.err != nil {
 			m.ln.note, m.ln.noteErr = "Claude exited with an error: "+msg.err.Error(), true
 		}
-		return m.offerSave(), nil
+		return m.offerSave(), loadSessions(m.configDir)
 
 	case preppedMsg:
 		if msg.err != nil {
@@ -963,13 +985,13 @@ func (m model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		case "enter":
 			if it, ok := m.selected(); ok {
 				m.forShare = false
-				return m, prepareShare(m, it.s)
+				return m.startPrepare(it.s)
 			}
 			return m, nil
 		case "s":
 			if it, ok := m.selected(); ok {
 				m.forShare = true
-				return m, prepareShare(m, it.s)
+				return m.startPrepare(it.s)
 			}
 			return m, nil
 		case "r":
@@ -997,6 +1019,8 @@ func (m model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		case "m":
 			return m.enterCopy(), nil
+		case "o":
+			return m.enterOpen()
 		case "t":
 			m.cycleTool()
 			m.layout() // the header line may have grown or shrunk
@@ -1064,6 +1088,9 @@ func (m model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	case modeSaveSession:
 		return m.handleSaveSessionKey(msg)
+
+	case modeOpen:
+		return m.handleOpenKey(msg)
 
 	case modePxSelect:
 		return m.handleSelectKey(msg)
@@ -1344,6 +1371,8 @@ func (m model) View() string {
 		return m.centered(m.acctInputView())
 	case modeSaveSession:
 		return m.centered(m.saveSessionView())
+	case modeOpen:
+		return m.centered(m.openView())
 	case modeBusy:
 		return m.centered(m.busyView())
 	case modeUpdate:
@@ -1409,6 +1438,7 @@ func (m model) helpView() string {
 		row("", "g on the target screen: then pick some to move to claude.ai"),
 		"",
 		head("Claude accounts"),
+		row("o", "open the selected session with any account (no copy)"),
 		row("l", "launch Claude CLI, VS Code or the desktop app"),
 		row("", "for any account (←→ picks the account)"),
 		row("", "there: n new empty account, r rename, d delete (type its name)"),
@@ -1488,7 +1518,7 @@ func (m model) footerView() string {
 		hints = append(hints, keyHint("t", "tool: "+m.filterLabel()))
 	}
 	hints = append(hints,
-		keyHint("l", "launch"), keyHint("?", "help"), keyHint("↑↓", "move"), keyHint("q", "quit"))
+		keyHint("o", "open"), keyHint("l", "launch"), keyHint("?", "help"), keyHint("↑↓", "move"), keyHint("q", "quit"))
 	line2 := strings.Join(hints, dimStyle.Render("   "))
 	rule := mutedStyle.Render(strings.Repeat("─", max(1, min(m.width, 80))))
 	out := rule + "\n" + line1 + "\n" + line2

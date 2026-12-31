@@ -229,6 +229,27 @@ screen, the web page's launch panel) comes from `launcher.LookupUsage`:
   one-minute cache keeps repeated screen openings off the network; the cockpit
   and the web page fetch after drawing, so opening them never waits on it.
 
+**Opening a session with another account** (`o`, `launcher.ShareSession`). Claude
+resumes only what lies under its config directory, so the transcript is hard
+linked there: no disk cost, and no fork of the conversation (unlike `m`, which
+copies on purpose). A symbolic link was not used because `ListSessions` and the
+packers walk real entries. Sub-agent logs and `/rewind` checkpoints are linked
+file by file, both ways, at each opening; files created afterwards reach the other
+account at the next `o`. The project memory directory is symlinked, because
+Claude rewrites its files; an account that already has its own keeps it and only
+receives the missing files. A shared file must have one writer, so a session listed
+in any account's `sessions/<pid>.json` with a live process is refused.
+
+**One session list.** The cockpit, the web page and the `sessions`, `share` and
+`send` commands all take their sessions from `launcher.ScanAll`, so they see the
+same accounts. `--config-dir` disables the merge, and `--account` narrows it. An
+id copied between accounts is ambiguous on purpose: the command asks for
+`--account` instead of picking one.
+
+**Preparing a large session** (reading and scrubbing it in memory) can take
+minutes and gigabytes of RAM, so the cockpit shows a busy screen, which also
+keeps a second keypress from starting the same job twice.
+
 ## Saving a session when a launched Claude exits
 
 When the Claude CLI started by `entangle launch` (from the cockpit's launch

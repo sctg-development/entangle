@@ -399,11 +399,19 @@ together**, each tagged with its account.
 | | Cockpit | Web page |
 |---|---|---|
 | Show one account, or all | `a` | account chips above the list |
+| Resume a session with any account | `o`, then pick the account | |
 | Copy a Claude session to another account | `m`, then pick the account | "Copy to account…" on the row |
 | Launch Claude CLI / VS Code / desktop, with each account's usage | `l` (`←→` account, `↑↓` tool) | the *Launch Claude* panel |
 
 Copying keeps the original, brings the sub-agent logs along, never replaces a session that is already in the
 destination, and never touches a login. Open the copy with `entangle launch claude-cli --account NICK -- --resume`.
+`o` runs `claude --resume` in the session's project with the account you pick. Nothing is duplicated: the other
+account gets a hard link to the same transcript, so both see what is added (a copy is made only if the accounts
+are on different volumes). The project memory comes along, as a link to the same directory. A session that is open in a running Claude is refused; exit it first.
+
+`entangle sessions`, `share` and `send` cover every account too. `--account NICK` narrows them to one, and is
+required when the same conversation id exists in several accounts (after a copy, for instance).
+
 In the web page the CLI opens in a new terminal window. With a single account none of this appears, except launching.
 
 A new nickname is created on first launch (after a confirmation), then log in once with `/login`.
@@ -511,7 +519,7 @@ entangle export   [--out FILE] [--config-dir DIR]
 entangle import   <bundle> [flags]
 entangle inspect  <bundle>
 entangle verify   [--config-dir DIR]
-entangle sessions [--tool T] [--project P] [--config-dir DIR] [--json]
+entangle sessions [--tool T] [--project P] [--account NICK] [--config-dir DIR] [--json]
 entangle share    <session-id | --last> [--tool T] [--project P] [--out FILE] [--with-context] [--no-redact] [--yes]
 entangle send     <session-id | --last> [--tool T] [--project P] [--with-context] [--no-redact] [--rendezvous URL] [--relay HOST:PORT] [--wordlist en|fr|de|es|it|pt|custom.txt] [--yes]
 entangle send-file <file> [--output NAME] [--rendezvous URL] [--relay HOST:PORT] [--wordlist en|fr|de|es|it|pt|custom.txt] [--yes]

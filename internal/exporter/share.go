@@ -298,7 +298,13 @@ func maybeScrub(b []byte, do bool) ([]byte, int) {
 func gatherTree(srcDir, prefix string, doRedact bool) ([]packItem, int, error) {
 	var items []packItem
 	masked := 0
-	err := filepath.WalkDir(srcDir, func(path string, d fs.DirEntry, err error) error {
+	// WalkDir does not follow a root that is a symbolic link, which a memory
+	// directory shared between accounts is.
+	srcDir, err := filepath.EvalSymlinks(srcDir)
+	if err != nil {
+		return nil, 0, err
+	}
+	err = filepath.WalkDir(srcDir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
