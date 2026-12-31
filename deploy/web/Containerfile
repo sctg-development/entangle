@@ -5,7 +5,10 @@
 FROM rust:1.94-slim AS rust
 
 RUN apt-get update && apt-get install -y pkg-config libssl-dev && rm -rf /var/lib/apt/lists/*
-RUN cargo install wasm-pack
+# --locked: build with the dependency versions wasm-pack was published with.
+# Without it cargo takes the newest ones, which may require a more recent Rust
+# than this image has and break a release that changed nothing here.
+RUN cargo install --locked wasm-pack
 
 WORKDIR /build
 COPY Cargo.toml Cargo.lock ./

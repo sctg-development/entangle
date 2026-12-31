@@ -66,3 +66,6 @@ release:
     name: entangle
   # Keep the auto-generated notes from commits.
   mode: replace
+  # Lets a release be rebuilt after its tag is moved: without this the upload of
+  # an asset that already exists fails.
+  replace_existing_artifacts: true
