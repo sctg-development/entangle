@@ -895,6 +895,10 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
+	case envLoadedMsg:
+		// The dotenv file of a pending launch has been read (or could not be).
+		return m.envLoaded(msg)
+
 	case usageMsg:
 		m.ln.usage = msg.usage
 		return m, nil

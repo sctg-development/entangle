@@ -12,7 +12,7 @@ import (
 //
 // Every account directory may hold a ".entangle.json" with settings that belong
 // to that account and to entangle only (Claude itself never reads it). Today it
-// holds the account's alias; it is meant to grow.
+// holds the account's alias and dotenv path; it is meant to grow.
 //
 // Where the file lives:
 //
@@ -72,6 +72,32 @@ func Alias(nick string) string {
 // SetAlias stores (or, with "", clears) an account's alias, keeping every other
 // key of the file. The directory must already exist.
 func SetAlias(nick, alias string) error {
+	return setSetting(nick, "alias", alias)
+}
+
+// EnvFileSetting returns the dotenv path remembered for an account, or "" when
+// the default one applies. It only says which file to use, never that it must
+// be loaded: that stays a choice made at each launch.
+func EnvFileSetting(nick string) string {
+	path, err := configPath(nick)
+	if err != nil {
+		return ""
+	}
+	var s string
+	if v, ok := readRaw(path)["envFile"]; ok && json.Unmarshal(v, &s) == nil {
+		return s
+	}
+	return ""
+}
+
+// SetEnvFile remembers (or, with "", forgets) the dotenv path of an account.
+func SetEnvFile(nick, envFile string) error {
+	return setSetting(nick, "envFile", envFile)
+}
+
+// setSetting writes one string key of an account's configuration, removing the
+// key when value is empty and the file when nothing is left in it.
+func setSetting(nick, key, value string) error {
 	path, err := configPath(nick)
 	if err != nil {
 		return err
@@ -80,11 +106,11 @@ func SetAlias(nick, alias string) error {
 		return err
 	}
 	raw := readRaw(path)
-	if alias == "" {
-		delete(raw, "alias")
+	if value == "" {
+		delete(raw, key)
 	} else {
-		b, _ := json.Marshal(alias)
-		raw["alias"] = b
+		b, _ := json.Marshal(value)
+		raw[key] = b
 	}
 	if len(raw) == 0 {
 		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {

@@ -365,6 +365,11 @@
       <!-- Each account's 5-hour / weekly usage and when it resets. Filled in
            after the panel is shown, because the figures come over the network. -->
       <div class="usage" id="usage" aria-live="polite"></div>
+      <div style="margin-bottom:12px">
+        <label><input type="checkbox" id="useEnv"> Load env file</label>
+        <input type="text" id="envFile" placeholder=".env" aria-label="Path of the env file">
+        <span class="why">a file or a 1Password mount; relative to where entangle runs</span>
+      </div>
       <div class="targets" id="targets"></div>
       <div class="note hidden" id="launchMsg"></div>
       <div class="actions" id="acctManage" style="margin-top:14px">
@@ -632,7 +637,8 @@ async function launch(btn) {
   msg.classList.remove('hidden', 'err'); msg.textContent = 'Starting…';
   try {
     const r = await fetch('/api/launch', {method: 'POST', headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({account: launchAcct, target: btn.dataset.t})});
+      body: JSON.stringify({account: launchAcct, target: btn.dataset.t,
+        loadEnv: $('useEnv').checked, envFile: $('envFile').value.trim()})});
     const d = await r.json();
     msg.textContent = r.ok ? d.message : d.error;
     msg.classList.toggle('err', !r.ok);

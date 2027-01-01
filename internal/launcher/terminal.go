@@ -44,6 +44,12 @@ func OpenInTerminal(args []string) error {
 		}
 		return exec.Command("open", f.Name()).Run()
 	case "windows":
+		// cmd re-reads its command line, so these would be run as shell syntax.
+		for _, a := range args {
+			if strings.ContainsAny(a, `&|<>^%"`) {
+				return fmt.Errorf("cannot pass %q to a Windows terminal; run the launch from a terminal instead", a)
+			}
+		}
 		all := append([]string{"/c", "start", "entangle", bin}, args...)
 		return exec.Command("cmd", all...).Start()
 	}

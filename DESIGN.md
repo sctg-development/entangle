@@ -250,6 +250,25 @@ id copied between accounts is ambiguous on purpose: the command asks for
 minutes and gigabytes of RAM, so the cockpit shows a busy screen, which also
 keeps a second keypress from starting the same job twice.
 
+## Loading a dotenv file at launch
+
+`launcher.LoadEnvFile` adds a `.env` file to the environment of the launched
+tool (`--load-env`, `e` in the cockpit, a checkbox in the web page).
+
+- **Opt-in at every launch.** A project's `.env` is not trusted input: it could
+  set `ANTHROPIC_BASE_URL` and receive the account's token. Only the *path* is
+  remembered per account (`envFile` in `.entangle.json`), never the switch.
+- **Named pipes.** 1Password mounts `.env` as a FIFO on macOS and Linux. It is
+  read once, until end of file, with a 60 s timeout; after a timeout the
+  abandoned reader is released so that it cannot swallow the next read. It is
+  not safe for concurrent readers, so when another process does the launch (the
+  web page's CLI terminal) the server only `stat`s it.
+- **Parsing** uses `godotenv`, one of the libraries 1Password says it supports.
+  Its error messages quote the input, so they are replaced.
+- **Precedence:** shell, then file, then the account's `CLAUDE_CONFIG_DIR`.
+- **Limit:** VS Code and the desktop app reuse a running instance, which keeps
+  its environment.
+
 ## Saving a session when a launched Claude exits
 
 When the Claude CLI started by `entangle launch` (from the cockpit's launch

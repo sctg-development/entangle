@@ -50,6 +50,7 @@ func isLegacyLauncherArg(a string) bool {
 // "launch"):
 //
 //	entangle launch <claude-cli|claude-code|claude-desktop> --account NICK [-- tool args]
+//	    [--load-env[=FILE]]                         load a dotenv file (default .env)
 //	entangle launch --account-list [--usage]          list accounts, with their usage
 //	entangle launch --account NICK --send             send a backup to another computer
 //	entangle launch --account NICK --export           write a backup tarball
@@ -89,6 +90,8 @@ func runLauncherArgs(args []string) error {
 		}
 	}
 
+	args = joinLoadEnv(args)
+
 	fs := flag.NewFlagSet("launch", flag.ContinueOnError)
 	// Legacy spelling of the command (see isLegacyLauncherArg). It takes an
 	// optional target ("--claude-launch code" or "--claude-launch=code"); as a
@@ -96,6 +99,8 @@ func runLauncherArgs(args []string) error {
 	var lf launchFlag
 	fs.Var(&lf, "claude-launch", "deprecated: use the launch command")
 	fs.Var(&lf, "launch-claude", "deprecated: use the launch command")
+	var env envFlag
+	fs.Var(&env, "load-env", "load a dotenv file into Claude's environment (default .env, or =FILE)")
 	accountList := fs.Bool("account-list", false, "list the configured accounts instead of launching anything")
 	withUsage := fs.Bool("usage", false, "with --account-list: also show each account's usage and when it resets")
 	account := fs.String("account", "", "account nickname (its own config directory)")
@@ -133,6 +138,10 @@ func runLauncherArgs(args []string) error {
 
 	manage := *rename != "" || *del
 	switch {
+	// Refused elsewhere rather than ignored: someone typing it expects the
+	// variables to reach a Claude.
+	case env.set && target == "" && !*menu:
+		return errors.New("--load-env only goes with a launch target or --menu")
 	case *withUsage && !*accountList:
 		return errors.New("--usage only goes with --account-list")
 	case *accountList && (target != "" || *send || *export || *dock || *menu || manage):
@@ -150,9 +159,9 @@ func runLauncherArgs(args []string) error {
 	case target != "" && (*send || *export || *dock || *menu):
 		return errors.New("a launch target cannot be combined with --send, --export, --dock or --menu")
 	case target != "":
-		return launchAccount(target, *account, passthrough, *yes)
+		return launchAccount(target, *account, passthrough, *yes, env)
 	case *menu:
-		return runMenu()
+		return runMenu(env)
 	case *dock:
 		return runDock(*account, *remove, *pin)
 	case *send && *export:
@@ -190,6 +199,47 @@ func (f *launchFlag) Set(v string) error {
 		f.target = v
 	}
 	return nil
+}
+
+// envFlag is --load-env, usable alone or with a file.
+type envFlag struct {
+	set  bool
+	path string // "" selects the account's file, or .env
+}
+
+// String implements flag.Value.
+func (f *envFlag) String() string { return f.path }
+
+// IsBoolFlag lets the flag appear without a value.
+func (f *envFlag) IsBoolFlag() bool { return true }
+
+// Set implements flag.Value; the flag package passes "true" for a bare flag.
+func (f *envFlag) Set(v string) error {
+	f.set = v != "false"
+	if v != "true" && v != "false" {
+		f.path = v
+	}
+	return nil
+}
+
+// joinLoadEnv rewrites "--load-env FILE" as "--load-env=FILE".
+//
+// The flag's value is optional, so the flag package would leave FILE behind as
+// a stray word, which would then be passed to claude as a prompt. A following
+// flag or launch target is not a file name.
+func joinLoadEnv(args []string) []string {
+	var out []string
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if (a == "--load-env" || a == "-load-env") && i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
+			if _, err := launcher.ParseTarget(args[i+1]); err != nil {
+				a += "=" + args[i+1]
+				i++
+			}
+		}
+		out = append(out, a)
+	}
+	return out
 }
 
 func missingAccount() error {
@@ -344,7 +394,7 @@ func deleteAccount(nick, confirmed string) error {
 	return nil
 }
 
-func launchAccount(targetName, nick string, extra []string, yes bool) error {
+func launchAccount(targetName, nick string, extra []string, yes bool, envOpt envFlag) error {
 	t, err := launcher.ParseTarget(targetName)
 	if err != nil {
 		return err
@@ -360,6 +410,16 @@ func launchAccount(targetName, nick string, extra []string, yes bool) error {
 	a, err := launcher.Lookup(nick)
 	if err != nil {
 		return err
+	}
+	// Read before anything is created, so that a bad file changes nothing.
+	var env launcher.EnvFile
+	if envOpt.set {
+		if env, err = loadEnv(a.Nick, envOpt.path); err != nil {
+			return err
+		}
+		if note := launcher.EnvCaveat(t); note != "" {
+			fmt.Fprintln(os.Stderr, note)
+		}
 	}
 	if !a.Exists {
 		// A typo would otherwise silently mint an empty account.
@@ -380,6 +440,7 @@ func launchAccount(targetName, nick string, extra []string, yes bool) error {
 	if err != nil {
 		return err
 	}
+	spec.AddEnv(env)
 	cmd := spec.Cmd()
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 
@@ -411,6 +472,26 @@ func launchAccount(targetName, nick string, extra []string, yes bool) error {
 		return runErr
 	}
 	return nil
+}
+
+// loadEnv reads the dotenv file for a launch. path wins over the file
+// remembered for the account, and relative paths start in the current
+// directory. Only the number of variables is reported, never their values.
+func loadEnv(nick, path string) (launcher.EnvFile, error) {
+	if path == "" {
+		path = launcher.EnvFileSetting(nick)
+	}
+	full, err := launcher.ResolveEnvPath(path, "")
+	if err != nil {
+		return launcher.EnvFile{}, err
+	}
+	// Said first: a 1Password pipe waits for an approval with no other sign.
+	fmt.Fprintf(os.Stderr, "Reading %s ...\n", full)
+	env, err := launcher.LoadEnvFile(full)
+	if err == nil {
+		fmt.Fprintf(os.Stderr, "Loaded %d variable(s).\n", len(env.Vars))
+	}
+	return env, err
 }
 
 // offerToSaveSessions runs once Claude has exited. It finds the sessions that
@@ -565,7 +646,7 @@ func runDock(nick string, remove, pin bool) error {
 }
 
 // runMenu is a terminal picker: account, then what to launch.
-func runMenu() error {
+func runMenu(env envFlag) error {
 	infos, err := launcher.List()
 	if err != nil {
 		return err
@@ -612,5 +693,5 @@ func runMenu() error {
 	if ti < 0 {
 		return nil
 	}
-	return launchAccount(string(launcher.Entries[ti].Target), infos[ai].Nick, nil, true)
+	return launchAccount(string(launcher.Entries[ti].Target), infos[ai].Nick, nil, true, env)
 }

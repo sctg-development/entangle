@@ -313,6 +313,25 @@ entangle launch --account work --export             # or write it to a tarball (
 > documented but still work, so Dock apps and shortcuts made back then keep running; run
 > `entangle launch --dock` once to regenerate them with the new command.
 
+### Load a `.env` file into Claude
+
+```bash
+entangle launch claude-cli --account work --load-env                 # ./.env
+entangle launch claude-cli --account work --load-env=secrets/dev.env # another file
+```
+
+- **Cockpit:** on the launch screen (`l`), `e` switches loading on or off and `E` changes the file of the selected
+  account. `e` also works in the "open with which account?" screen (`o`), where `.env` is the session's project's.
+- **Web page:** tick *Load env file* in the *Launch Claude* panel.
+- The file may be a regular file or a [1Password mounted `.env`](https://developer.1password.com/docs/environments/local-env-file)
+  (macOS and Linux; 1Password does not offer it on Windows). entangle waits up to 60 s for you to approve the read,
+  and reads it once.
+- Nothing is loaded unless you ask: the `.env` of a repository you did not write could redirect Claude's API calls.
+  Values are never printed, stored or put on a command line.
+- Variables from the file override those of your shell, except `CLAUDE_CONFIG_DIR`, which the chosen account decides.
+- VS Code and the desktop app must not already be running for that account, or they keep their old environment.
+- Dock icons and Start-menu shortcuts do not load any file.
+
 ### Usage and reset time per account
 
 `--account-list --usage` adds, for each account, how much of its **5-hour session limit** and **weekly limit**

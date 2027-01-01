@@ -294,6 +294,10 @@ func accountLabels(nicks []string) map[string]string {
 type launchReq struct {
 	Account string `json:"account"`
 	Target  string `json:"target"`
+	// LoadEnv asks for a dotenv file in Claude's environment. EnvFile is its
+	// path; empty means the account's remembered file, else .env.
+	LoadEnv bool   `json:"loadEnv"`
+	EnvFile string `json:"envFile"`
 }
 
 // launchHandler starts Claude CLI / VS Code / the desktop app for an account.
@@ -321,6 +325,23 @@ func launchHandler(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	// The page only ever names the file: its content is never sent back to it.
+	// A browser has no project directory, so relative paths start where
+	// entangle was run.
+	envPath := ""
+	if req.LoadEnv {
+		name := req.EnvFile
+		if name == "" {
+			name = launcher.EnvFileSetting(a.Nick)
+		}
+		if envPath, err = launcher.ResolveEnvPath(name, ""); err == nil {
+			err = launcher.CheckEnvFile(envPath)
+		}
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+	}
 	if !a.Exists {
 		if err := launcher.Create(a); err != nil {
 			writeErr(w, err)
@@ -328,7 +349,13 @@ func launchHandler(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if t == launcher.CLI {
-		if err := launcher.OpenInTerminal([]string{"launch", "claude-cli", "--account", a.Nick, "--yes"}); err != nil {
+		args := []string{"launch", "claude-cli", "--account", a.Nick, "--yes"}
+		// The new terminal reads the file itself, so the secrets never appear in
+		// its command line or script, and a 1Password pipe is read only once.
+		if envPath != "" {
+			args = append(args, "--load-env="+envPath)
+		}
+		if err := launcher.OpenInTerminal(args); err != nil {
 			writeErr(w, err)
 			return
 		}
@@ -343,13 +370,23 @@ func launchHandler(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	note := ""
+	if envPath != "" {
+		env, err := launcher.LoadEnvFile(envPath)
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		spec.AddEnv(env)
+		note = fmt.Sprintf(" Loaded %d variable(s). %s", len(env.Vars), launcher.EnvCaveat(t))
+	}
 	cmd := spec.Cmd()
 	if err := cmd.Start(); err != nil {
 		writeErr(w, err)
 		return
 	}
 	go func() { _ = cmd.Wait() }()
-	writeJSON(w, map[string]string{"message": "Started " + launcher.Label(t) + " for " + a.Nick + "."})
+	writeJSON(w, map[string]string{"message": "Started " + launcher.Label(t) + " for " + a.Nick + "." + note})
 }
 
 type copyReq struct {

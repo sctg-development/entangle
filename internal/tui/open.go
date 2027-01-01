@@ -15,6 +15,7 @@ import (
 
 	"github.com/gowtham-sai-yadav/entangle/internal/agent"
 	"github.com/gowtham-sai-yadav/entangle/internal/agent/claudecode"
+	"github.com/gowtham-sai-yadav/entangle/internal/claudedir"
 	"github.com/gowtham-sai-yadav/entangle/internal/launcher"
 )
 
@@ -51,7 +52,12 @@ func (m model) enterOpen() (model, tea.Cmd) {
 // handleOpenKey moves in the account picker; enter opens, esc goes back.
 func (m model) handleOpenKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	// Same keys as the other pickers, including vi-style movement.
+	if m.ln.pending != 0 {
+		return m.handlePendingKey(msg), nil
+	}
 	switch msg.String() {
+	case "e":
+		m.ln.loadEnv = !m.ln.loadEnv
 	case "up", "k":
 		if m.ln.acct > 0 {
 			m.ln.acct--
@@ -97,6 +103,22 @@ func (m model) openSelected() (tea.Model, tea.Cmd) {
 	if err != nil {
 		return fail(err.Error())
 	}
+	// Relative env paths start in the session's project, where Claude will run.
+	return m.withEnv(a, s.ProjectPath, func(m model, env launcher.EnvFile) (tea.Model, tea.Cmd) {
+		return m.resumeWith(s, cs, a, env)
+	})
+}
+
+// resumeWith shares the session with account a and starts `claude --resume` with
+// the loaded variables.
+func (m model) resumeWith(s agent.Session, cs claudedir.Session, a launcher.Account, env launcher.EnvFile) (tea.Model, tea.Cmd) {
+	fail := func(body string) (tea.Model, tea.Cmd) {
+		return m.toResult("Could not open that session.", body, true), nil
+	}
+	// Checked again: reading the env file may have taken a while.
+	if nick, pid, live := launcher.LiveSession(s.ID); live {
+		return fail(fmt.Sprintf("It is already open in account %q (process %d).", launcher.DisplayName(nick), pid))
+	}
 	// Planning first means a missing `claude` binary leaves no link behind.
 	spec, err := launcher.Plan(launcher.CLI, a, []string{"--resume", s.ID})
 	if err != nil {
@@ -115,6 +137,7 @@ func (m model) openSelected() (tea.Model, tea.Cmd) {
 	}
 	// From here on this is an ordinary CLI launch, so it reuses its exit path:
 	// report, offer to save the session, reload the list.
+	spec.AddEnv(env)
 	cmd := spec.Cmd()
 	// Unlike the launch screen, which starts where entangle itself runs.
 	cmd.Dir = s.ProjectPath
@@ -152,10 +175,14 @@ func (m model) openView() string {
 			rows = append(rows, "  "+name)
 		}
 	}
+	rows = append(rows, "", m.envRow())
+	if m.ln.note != "" {
+		rows = append(rows, okStyle.Render(m.ln.note))
+	}
 	rows = append(rows, "",
 		mutedStyle.Render("Claude opens here, in the project. The accounts share one"),
 		mutedStyle.Render("transcript (no copy): what you add is visible from both."),
 		"",
-		keyHint("↑↓", "choose")+"    "+keyHint("↵", "open")+"    "+keyHint("esc", "cancel"))
+		keyHint("↑↓", "choose")+"    "+keyHint("↵", "open")+"    "+keyHint("e", "env file on/off")+"    "+keyHint("esc", "cancel"))
 	return cardStyle.Render(lipgloss.JoinVertical(lipgloss.Left, rows...))
 }

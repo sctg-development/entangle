@@ -175,6 +175,13 @@ type launchState struct {
 	// re-entered so the figures do not flash away while a refresh is under way.
 	usage map[string]launcher.AccountUsage
 
+	// loadEnv is the "load the dotenv file" switch. Off at start-up, and kept
+	// for as long as the cockpit runs.
+	loadEnv bool
+	// pending is non-zero while the file is being read; it identifies the read,
+	// so that the answer of a cancelled one is ignored.
+	pending int
+
 	// What the Claude CLI that currently owns the terminal started with, so that
 	// when it exits we can offer to save the sessions it recorded.
 	runAcct    launcher.Account
@@ -217,6 +224,7 @@ type launchDoneMsg struct{ err error }
 func (m model) enterLaunch() model {
 	ln := launchState{missing: map[launcher.Target]error{}}
 	ln.usage = m.ln.usage
+	ln.loadEnv = m.ln.loadEnv
 	if infos, err := launcher.List(); err == nil {
 		for _, i := range infos {
 			ln.accounts = append(ln.accounts, i.Nick)
@@ -241,7 +249,19 @@ func (m model) enterLaunch() model {
 }
 
 func (m model) handleLaunchKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if m.ln.pending != 0 {
+		return m.handlePendingKey(msg), nil
+	}
 	switch msg.String() {
+	case "e":
+		m.ln.loadEnv = !m.ln.loadEnv
+		m.ln.note = ""
+	case "E":
+		nick := m.ln.accounts[m.ln.acct]
+		m = m.startAcctInput(modeAcctName, "envfile", nick)
+		m.input.Placeholder = launcher.DefaultEnvFile
+		m.input.SetValue(launcher.EnvFileSetting(nick))
+		return m, nil
 	case "up", "k":
 		if m.ln.target > 0 {
 			m.ln.target--
@@ -314,6 +334,14 @@ func (m model) handleAcctInputKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			} else {
 				note = fmt.Sprintf("Created empty account %q. Launch it, then log in once with /login.", val)
 			}
+		case "envfile":
+			// An empty answer goes back to the default name.
+			if err := launcher.SetEnvFile(m.ln.subject, val); err != nil {
+				note, ok = err.Error(), false
+			} else {
+				note = fmt.Sprintf("Env file of %q: %s", m.ln.subject, orDefault(val, launcher.DefaultEnvFile))
+				m.ln.loadEnv = true
+			}
 		case "rename":
 			extra, err := launcher.Rename(m.ln.subject, val)
 			if err != nil {
@@ -335,7 +363,7 @@ func (m model) handleAcctInputKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 		}
 		pick := val
-		if m.ln.op == "delete" || !ok || m.ln.subject == launcher.DefaultAccount {
+		if m.ln.op == "delete" || m.ln.op == "envfile" || !ok || m.ln.subject == launcher.DefaultAccount {
 			pick = m.ln.subject
 		}
 		m = m.enterLaunch()
@@ -354,6 +382,9 @@ func (m model) handleAcctInputKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 func (m model) acctInputView() string {
 	var title, prompt, hint string
 	switch m.ln.op {
+	case "envfile":
+		title, prompt = "Env file of account "+m.ln.subject, "Path of the file to load:"
+		hint = "Relative paths start in the project. Empty means " + launcher.DefaultEnvFile + ". A 1Password mount works too."
 	case "new":
 		title, prompt = "New Claude account", "Name of the new, empty account:"
 		hint = "Letters, digits, '.', '_' and '-'. It starts with no login and no sessions."
@@ -396,6 +427,17 @@ func (m model) launchSelected() (tea.Model, tea.Cmd) {
 		m.ln.note = err.Error()
 		return m, nil
 	}
+	// The CLI and the other targets start where entangle runs.
+	dir, _ := os.Getwd()
+	return m.withEnv(a, dir, func(m model, env launcher.EnvFile) (tea.Model, tea.Cmd) {
+		return m.startTarget(e, a, env)
+	})
+}
+
+// startTarget creates the account if needed and starts e with the loaded
+// variables. Failures are shown as a note on the launch screen.
+func (m model) startTarget(e launcher.Entry, a launcher.Account, env launcher.EnvFile) (tea.Model, tea.Cmd) {
+	m.ln.note, m.ln.noteErr = "", true
 	if !a.Exists {
 		if err := launcher.Create(a); err != nil {
 			m.ln.note = err.Error()
@@ -410,6 +452,7 @@ func (m model) launchSelected() (tea.Model, tea.Cmd) {
 		m.ln.note = firstLine(err.Error())
 		return m, nil
 	}
+	spec.AddEnv(env)
 	cmd := spec.Cmd()
 	if spec.Foreground {
 		// The CLI needs the terminal: hand it over and come back here on exit.
@@ -418,7 +461,10 @@ func (m model) launchSelected() (tea.Model, tea.Cmd) {
 		m.ln.runDir, _ = os.Getwd()
 		return m, tea.ExecProcess(cmd, func(err error) tea.Msg { return launchDoneMsg{err} })
 	}
-	label := e.Label
+	label, nick := e.Label, a.Nick
+	if env.Path != "" {
+		m.ln.note, m.ln.noteErr = launcher.EnvCaveat(e.Target), false
+	}
 	return m, func() tea.Msg {
 		if err := cmd.Start(); err != nil {
 			return launchedMsg{label: label, nick: nick, err: err}
@@ -426,6 +472,77 @@ func (m model) launchSelected() (tea.Model, tea.Cmd) {
 		go func() { _ = cmd.Wait() }() // reap it; a GUI app outlives this call
 		return launchedMsg{label: label, nick: nick}
 	}
+}
+
+// ---- dotenv file ------------------------------------------------------------
+
+// envLoadedMsg ends the read started by withEnv. then carries on the launch.
+type envLoadedMsg struct {
+	id   int
+	env  launcher.EnvFile
+	err  error
+	then func(model, launcher.EnvFile) (tea.Model, tea.Cmd)
+}
+
+// envReads numbers the reads. It only changes on the UI goroutine.
+var envReads int
+
+// withEnv runs then, after reading the account's dotenv file when loading is
+// switched on. The read happens off the UI thread, because a 1Password pipe
+// blocks until the request is approved. base is where relative paths start.
+func (m model) withEnv(a launcher.Account, base string, then func(model, launcher.EnvFile) (tea.Model, tea.Cmd)) (tea.Model, tea.Cmd) {
+	if !m.ln.loadEnv {
+		return then(m, launcher.EnvFile{})
+	}
+	path, err := launcher.ResolveEnvPath(launcher.EnvFileSetting(a.Nick), base)
+	if err != nil {
+		m.ln.note, m.ln.noteErr = err.Error(), true
+		return m, nil
+	}
+	envReads++
+	id := envReads
+	m.ln.pending = id
+	m.ln.note, m.ln.noteErr = "Reading "+path+" (approve in 1Password if asked; esc cancels)", false
+	return m, func() tea.Msg {
+		env, err := launcher.LoadEnvFile(path)
+		return envLoadedMsg{id: id, env: env, err: err, then: then}
+	}
+}
+
+// envLoaded resumes the launch once the file has been read, or reports why it
+// could not be. A cancelled read is dropped.
+func (m model) envLoaded(msg envLoadedMsg) (tea.Model, tea.Cmd) {
+	if msg.id != m.ln.pending {
+		return m, nil
+	}
+	m.ln.pending, m.ln.note = 0, ""
+	if msg.err != nil {
+		// The open picker has no note line, so errors show on the launch screen.
+		m.mode = modeLaunch
+		m.ln.note, m.ln.noteErr = msg.err.Error(), true
+		return m, nil
+	}
+	return msg.then(m, msg.env)
+}
+
+// handlePendingKey ignores everything but cancelling while a read is under way,
+// so that a second enter cannot start a second Claude.
+func (m model) handlePendingKey(msg tea.KeyMsg) model {
+	switch msg.String() {
+	case "esc", "q":
+		m.ln.pending, m.ln.note = 0, ""
+	}
+	return m
+}
+
+// envRow shows the switch and which file it would load for the chosen account.
+func (m model) envRow() string {
+	name := orDefault(launcher.EnvFileSetting(m.ln.accounts[m.ln.acct]), launcher.DefaultEnvFile)
+	state := "off"
+	if m.ln.loadEnv {
+		state = "on"
+	}
+	return labelStyle.Render("env file") + " " + name + "  [" + state + "]"
 }
 
 // offerSave runs when the launched CLI has exited. If it recorded sessions in
@@ -518,6 +635,8 @@ func (m model) launchView() string {
 		}
 	}
 
+	rows = append(rows, "", m.envRow())
+
 	// The install steps for whatever is highlighted and missing, right where the
 	// person is looking, rather than a failure after they press enter.
 	if err, bad := m.ln.missing[launcher.Entries[m.ln.target].Target]; bad {
@@ -535,7 +654,8 @@ func (m model) launchView() string {
 		mutedStyle.Render("and returns when you exit; VS Code and the app open separately."),
 		"",
 		keyHint("←→", "account")+"    "+keyHint("↑↓", "choose")+"    "+keyHint("↵", "launch")+"    "+keyHint("esc", "back"),
-		keyHint("n", "new account")+"    "+keyHint("r", "rename")+"    "+keyHint("d", "delete"))
+		keyHint("n", "new account")+"    "+keyHint("r", "rename")+"    "+keyHint("d", "delete"),
+		keyHint("e", "load env file on/off")+"    "+keyHint("E", "change file"))
 	return cardStyle.Render(lipgloss.JoinVertical(lipgloss.Left, rows...))
 }
 
